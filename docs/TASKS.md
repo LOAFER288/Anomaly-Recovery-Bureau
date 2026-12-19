@@ -132,3 +132,17 @@
 | S4-3 | 总回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **15 步 446s 全绿**；`ci.yml` 增 tide_secondary/settle_async；gdUnit4 16/16；README/DECISIONS/TASKS/ROADMAP/engine-ref 同步 |
 | S4-4 | 遗留（S5 候选） | ⏳ | 10 人外部真人试玩（阶段④ Go/No-Go）；sidecar 超时看门狗；4 人满员结算/长时稳定性压测；作者短局暴露的「未到撤离窗即退出」灰盒引导/退出确认 UX；`wss` 线上部署；潮期内部重播听感调平 |
 
+
+---
+
+## Sprint5：结算看门狗 + 退出保护/撤离引导 + 4 人满员压测（2026-12-19）
+
+> 依据：产品负责人授权（除 10 人外部真人试玩 Go/No-Go 外自决推进，本轮口谕「直接继续」）。决策：ADR-011 / ADR-012 / ADR-013。全部为服务端健壮性、客户端 UX 与测试，**无协议/线格式变更**（`PROTOCOL_VERSION=2` 不变）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S5-1 | 结算 sidecar 超时看门狗（`--settle-timeout-s`，默认 10s）：超时降级 SETTLED（附 `settleError` 可选键）、`SETTLE_TIMEOUT`/`SETTLE_ERROR`、孤儿任务回收、收尾不被挂起任务阻塞 | ✅ | `run_settle_timeout_poc.sh` **17/17 PASS**（场景 A 挂起 4s：waited_ticks=30、SETTLE_ERROR 恰 1 条、`SETTLE_TIMEOUT_DONE`、账本 0 行；场景 B 挂起 12s：`DONE tick=751` 早于孤儿结束≈782）；`run_settle_async_poc.sh` 8/8 不变；ADR-011 |
+| S5-2 | 退出保护与撤离引导：`auto_accept_quit=false` + 关窗/Esc 退出确认浮层（Enter 确认放弃本局 / Esc 返回）；HUD 引导条（未开窗红字警示/开窗引导/登载中）；结算面板 `settleError` 警示行 | ✅ | `run_exit_guard_poc.sh` **15/15 PASS**（真实 `game_client.tscn` headless 驱动 + 真服务端：关窗被拦、Esc 取消后 state 280→298 继续、Enter 退出后服务端无 EXTRACT/SETTLE、账本 0 行）；4 态 HUD 截图目检（`tests/graybox_poc/out/hud_*.png`）；ADR-012 |
+| S5-3 | 4 人满员并发结算 + 长局稳定性压测；兼修：撤离后输入缓冲堆积（`_handle_input` 对已撤离/已结算不入缓冲）、机器人绕航点打转（`_goto` 航点推进 + 3s 无进展换路 + 取件 9s/扫描点 7s 放弃） | ✅ | `run_fullroom_poc.sh` **25/25 PASS**（seed=7，三次整局：第 1 次修 bot 前 A1 卡死 290s 失败；第 2 次修复后 EXTRACT 4811 → 4 条 SETTLE → 暴露 `bufferOverflow`×7；第 3 次修缓冲后 EXTRACT 4911 → rows 1→4 total 20/25/40/24，s_03 解锁 `battery_pack` → PHASE_SETTLED 4971 → DONE 5270，账本 4 行合计 109，AUDIT=0，节拍偏差 0.34s；run_all 中第 4 次 EXTRACT 5261 → PHASE_SETTLED 5317 → DONE 5616，wall 187.69s，25/25）；过程如实记入 ADR-013 |
+| S5-4 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **18 步 730s 全绿**（settle_timeout 57s / exit_guard 32s / fullroom 192s / e2e 155s / ws_transport 137s / reconnect 38s；intent_settle 第 1 次瞬时启动失败重试后通过，属既有 rc=127 抖动）；fullroom 实跑 25/25（EXTRACT tick 5261 → rows 1→4 → PHASE_SETTLED 5317 → DONE 5616，wall 187.69s）；`ci.yml` 增 3 步（runner 未实跑）；gdUnit4 16/16；窗口冒烟 `run_graybox_client_smoke.sh` 复跑 PASS（新引导条入镜）；DECISIONS ADR-011/012/013、README、ROADMAP、protocol §3.6、engine-ref §15、本表、工作日志同步 |
+| S5-5 | 遗留（S6 候选） | ⏳ | **10 人外部真人试玩（阶段④ Go/No-Go，唯一待用户组织项）**；看门狗无法终止挂起的 python 进程（`OS.execute` 无取消）+ `hello` 同步读 `profile_unlocks` 待异步化；窗口真实点关闭按钮 OS 级实测与 Web 关闭标签不可拦的文案说明；HTTPS/`wss` 线上反代部署；潮期内部重播听感调平；4 人 + 听伥（`--enemy-count=1`）与同时断线压测；Firefox/Safari/移动端兼容；GitHub Actions runner 实跑 |

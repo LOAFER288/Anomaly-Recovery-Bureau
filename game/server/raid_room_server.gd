@@ -52,10 +52,14 @@ var _raid_end_handled: bool = false
 var _settled_hold: int = 0
 var _settle_call_count: int = 0
 # S4-2：结算异步化——settle.py 旁路在 WorkerThreadPool 线程执行，不阻塞 30Hz tick。
-var _settle_jobs: Dictionary = {}            # job_id -> {task_id, box, summary, deliver_sid, nick, unlock_requested}
+var _settle_jobs: Dictionary = {}            # job_id -> {task_id, box, summary, deliver_sid, nick, unlock_requested, enqueued_tick}
 var _settle_job_seq: int = 0
 var _finish_reason_pending: String = ""
 var _sidecar_mutex: Mutex = Mutex.new()
+# S5-1（ADR-011）：看门狗——超时未返回的结算任务降级收尾，工作线程 task 记入孤儿表待其自然结束后回收。
+var _settle_timeout_s: float = BAL.SETTLE_TIMEOUT_S
+var _settle_timeouts: int = 0
+var _orphan_settle_tasks: Array = []
 var _battery_init: float = BAL.FLASHLIGHT_BATTERY_INIT
 
 var peer_to_session: Dictionary = {}
@@ -104,6 +108,8 @@ func _initialize() -> void:
 			db_path = text.substr(5)
 		elif text.begins_with("--settle-script="):
 			settle_script_path = text.substr(16)
+		elif text.begins_with("--settle-timeout-s="):
+			_settle_timeout_s = float(text.substr(19))
 		elif text.begins_with("--transport="):
 			transport_mode = text.substr(12)
 		elif text.begins_with("--enemy-count="):
@@ -163,6 +169,8 @@ func _initialize() -> void:
 		print("[SERVER] TEST_OVERRIDE force_blackout room=r", force_blackout_room)
 	if enemy_count_opt >= 0:
 		print("[SERVER] TEST_OVERRIDE enemy_count=", enemy_count_opt, " (default ", BAL.ENEMY_COUNT, ")")
+	if _settle_timeout_s != BAL.SETTLE_TIMEOUT_S:
+		print("[SERVER] TEST_OVERRIDE settle_timeout_s=", _settle_timeout_s)
 
 
 # =========================================================================
@@ -333,6 +341,11 @@ func _handle_input(peer_id: int, sid: String, data: Dictionary) -> void:
 		print("[SERVER] AUDIT duplicateSeq peer=", peer_id, " session=", sid, " seq=", seq)
 		return
 	last_seq[sid] = seq
+	# S5-3（ADR-013）：world 中已无该玩家（已撤离/未入局）或已结算 → 不再入输入缓冲。
+	#   撤离后到收到 SETTLED 之间客户端仍会按 30Hz 发约 1–3s 输入；旧行为只进不出会顶到 INPUT_BUFFER_MAX
+	#   刷 bufferOverflow 审计噪声（4 人满员实测 s_04 7 条）。seq 仍推进（不算重复包），缓冲不再堆积。
+	if settled_sessions.has(sid) or not sim.world["players"].has(sid):
+		return
 	var raw_mx: float = float(data.get("moveX", 0.0))
 	var raw_my: float = float(data.get("moveY", 0.0))
 	var raw_ax: float = float(data.get("aimX", 0.0))
@@ -698,7 +711,7 @@ func _enqueue_settle(summary: Dictionary, deliver_sid: String = "") -> void:
 	var box: Dictionary = {"settle": null, "grant": null, "io_error": ""}
 	if req_path == "":
 		box["io_error"] = "cannot write request file"
-		_settle_jobs[jid] = {"task_id": -1, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": false}
+		_settle_jobs[jid] = {"task_id": -1, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": false, "enqueued_tick": tick}
 		return
 	var args_s: PackedStringArray = PackedStringArray([settle_script_path, "--db", db_path, "--json-file", req_path])
 	var args_g: PackedStringArray = PackedStringArray([settle_script_path, "--db", db_path, "--json-file", grant_path]) if grant_path != "" else PackedStringArray()
@@ -709,10 +722,11 @@ func _enqueue_settle(summary: Dictionary, deliver_sid: String = "") -> void:
 			box["grant"] = _exec_sidecar_raw(args_g)
 		_sidecar_mutex.unlock()
 	, false, "arb_settle_%d" % jid)
-	_settle_jobs[jid] = {"task_id": task_id, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": grant_path != ""}
+	_settle_jobs[jid] = {"task_id": task_id, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": grant_path != "", "enqueued_tick": tick}
 
 
 func _poll_settle_jobs() -> void:
+	_reap_orphan_settle_tasks()
 	if _settle_jobs.is_empty():
 		_drain_pending_finish()
 		return
@@ -725,12 +739,39 @@ func _poll_settle_jobs() -> void:
 		var job: Dictionary = _settle_jobs[jid]
 		var tid: int = int(job.get("task_id", -1))
 		if tid >= 0 and not WorkerThreadPool.is_task_completed(tid):
+			# S5-1（ADR-011）看门狗：sidecar 挂起超阈值 → 降级收尾（不再阻塞 _settled_hold / _finish）。
+			#   原任务仍占着工作线程与 _sidecar_mutex，记入孤儿表；其自然结束后由 _reap_orphan_settle_tasks 回收。
+			var waited: int = tick - int(job.get("enqueued_tick", tick))
+			if _settle_timeout_s > 0.0 and waited >= int(round(_settle_timeout_s * Protocol.TICK_RATE)):
+				_settle_timeouts += 1
+				_orphan_settle_tasks.append(tid)
+				_settle_jobs.erase(jid)
+				var tjob: Dictionary = job.duplicate()
+				tjob["box"] = {"settle": {"ok": false, "error": "sidecar_timeout after %.1fs" % _settle_timeout_s, "code": -1}, "grant": null}
+				print("[SERVER] SETTLE_TIMEOUT jid=", jid, " session=", str(job.get("summary", {}).get("sessionId", "")),
+					" tick=", tick, " waited_ticks=", waited, " timeout_s=", _settle_timeout_s)
+				_complete_settle_job(tjob)
 			continue
 		if tid >= 0:
 			WorkerThreadPool.wait_for_task_completion(tid)
 		_settle_jobs.erase(jid)
 		_complete_settle_job(job)
 	_drain_pending_finish()
+
+
+func _reap_orphan_settle_tasks() -> void:
+	# S5-1：超时降级后遗留的工作线程任务——自然完成后必须 wait_for_task_completion 恰好一次，否则任务条目泄漏。
+	if _orphan_settle_tasks.is_empty():
+		return
+	var keep: Array = []
+	for tid_v in _orphan_settle_tasks:
+		var otid: int = int(tid_v)
+		if WorkerThreadPool.is_task_completed(otid):
+			WorkerThreadPool.wait_for_task_completion(otid)
+			print("[SERVER] SETTLE_TIMEOUT_DONE task=", otid, " tick=", tick, " timeouts=", _settle_timeouts)
+		else:
+			keep.append(otid)
+	_orphan_settle_tasks = keep
 
 
 func _complete_settle_job(job: Dictionary) -> void:
@@ -755,6 +796,8 @@ func _complete_settle_job(job: Dictionary) -> void:
 		print("[SERVER] SETTLE_ERROR session=", summary.get("sessionId", ""), " extractionId=", summary.get("extractionId", ""),
 			" detail=", detail)
 		stored = summary.duplicate(true)
+		# S5-1（ADR-011）：落账失败/超时降级时，下发摘要附 settleError 供客户端提示「本局未入账」（正常路径无此键）
+		stored["settleError"] = detail
 	var sid: String = str(job.get("deliver_sid", ""))
 	if sid == "":
 		return

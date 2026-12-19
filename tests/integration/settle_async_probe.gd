@@ -58,7 +58,8 @@ func _on_packet(_from: int, bytes: PackedByteArray) -> void:
 			reason = str(pen[0].get("reason", ""))
 		print("[PROBE] SETTLED tick=", int(data.get("tick", -1)), " session=", str(payload.get("sessionId", "")),
 			" extractionId=", str(payload.get("extractionId", "")), " total=", payload.get("total", -1),
-			" penalties=", str(pen.size()), " reason=", reason, " unlocks=", str(payload.get("unlocks", [])))
+			" penalties=", str(pen.size()), " reason=", reason, " unlocks=", str(payload.get("unlocks", [])),
+			" settleError=", str(payload.get("settleError", "")))
 		quit(0)
 
 

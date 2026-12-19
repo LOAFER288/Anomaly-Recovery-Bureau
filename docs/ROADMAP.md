@@ -60,3 +60,15 @@
 - **Sprint4 ✅**：S4-1 回声潮二次放大（ADR-009，11/11）、S4-2 结算异步化（ADR-010，8/8）、总回归 15 步 446s 全绿。
 - S5 候选：10 人外部真人试玩（Go/No-Go）；sidecar 看门狗；满员/长时稳定性；「未到撤离窗即退出」的引导与退出确认；wss 部署；潮期听感调平。
 
+
+---
+
+## 2026-12-19 夜更新（Sprint5）
+
+- **Sprint5 ✅（去重后均为服务端健壮性 / 客户端 UX / 测试，无协议变更）**：
+  - S5-1 结算 sidecar 超时看门狗（ADR-011，17/17）：`--settle-timeout-s`（默认 10s）超时即降级 SETTLED（附 `settleError`）+ `SETTLE_ERROR` + 孤儿回收，收尾不再被挂起任务阻塞。
+  - S5-2 退出保护与撤离引导（ADR-012，15/15）：关窗/Esc 进入退出确认浮层（Enter 确认放弃本局不结算 / Esc 返回）；HUD 撤离引导条（未开窗红字警示、开窗引导、登载中）；结算面板 `settleError` 提示 —— 直接回应 S4-0 作者自测暴露的「未到撤离窗即退出」。
+  - S5-3 4 人满员并发结算 + 长局压测（ADR-013，25/25）：2A+2B 同 tick 登载 → 4 路并行结算串行落账（rows 1→4，约 1.6s）；顺带修复撤离后输入缓冲堆积（`AUDIT bufferOverflow`）与机器人绕航点打转。
+  - 总回归 `run_all.sh` **18 步 730s 全绿**（fullroom 25/25、exit_guard 15/15、settle_timeout 17/17、e2e 96/96、reconnect 17/17；gdUnit4 16/16；窗口冒烟复跑 PASS）；CI 同步新增 3 步（GitHub runner 仍未实跑）。
+- **下一关卡不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（`docs/gdd/graybox-mvp-spec.md` §8，唯一必须由产品负责人组织/参与的事项）；其余按授权继续。
+- S6 候选：`hello` 读 `profile_unlocks` 异步化 + sidecar 进程级超时（若 Godot 支持）；`wss` 线上反代部署；潮期听感调平；4 人 + 听伥 / 同时断线压测；Firefox/Safari/移动端；CI runner 实跑；窗口类冒烟复跑。

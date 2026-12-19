@@ -3,6 +3,8 @@
 #   显示：相位、任务（target/progress/开窗/倒计时）、自身电量（本地推 4 档）/携带/槽/重量、
 #   队友模糊状态（band2 才细节，band1 只「?」+ identityMark 徽记）、倒地提示、
 #   噪声字幕（directionBand→方位 + kind + 失真模糊，无身份）、结算面板（total/recovered/奖励/unlocks，Enter/Esc 退出）。
+#   S5-2（ADR-012）：撤离引导条（左下自身上方：未开窗警示 / 已开窗引导 / 登载中）、退出确认浮层（menu=true 时盖在最上层）、
+#   结算面板对 settleError（落账失败/超时降级）追加提示行。HUD 仍只读 model，不推导状态。
 # 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）。
 #   内嵌原因：Web 导出/浏览器环境拿不到系统中文字体，SystemFont 会整片显示为方框（S3 实测）。不引用 server/。
 # 用法：var h = HudScript.new(); layer.add_child(h); h.set_model({...})
@@ -62,7 +64,10 @@ func _draw() -> void:
 	_draw_self(vs)
 	_draw_teammates(vs)
 	_draw_captions(vs)
+	_draw_guidance(vs)
 	_draw_hint(vs)
+	if bool(_model.get("menu", false)):
+		_draw_menu(vs)
 
 
 func _draw_mission(vs: Vector2) -> void:
@@ -178,8 +183,79 @@ func _draw_captions(vs: Vector2) -> void:
 
 
 func _draw_hint(vs: Vector2) -> void:
-	var hint: String = "WASD 移动 · 鼠标瞄准 · E 拾取最近可见 · Q 丢弃 · F 手电 · 1–6 手势 · T 喊话 · 撤离区+开窗自动请求撤离"
-	_text(Vector2(14.0, vs.y - 16.0 - 118.0), hint, Color(0.62, 0.72, 0.70, 0.75), 12)
+	var hint: String = "WASD 移动 · 鼠标瞄准 · E 拾取最近可见 · Q 丢弃 · F 手电 · 1–6 手势 · T 喊话 · 撤离区+开窗自动登载 · Esc 退出确认"
+	_text(Vector2(14.0, vs.y - 184.0), hint, Color(0.62, 0.72, 0.70, 0.75), 12)
+
+
+func _phase_name(phase: String) -> String:
+	return str({"prepare": "准备", "active": "行动中", "extracting": "撤离中", "settled": "已结算"}.get(phase, phase))
+
+
+func _draw_guidance(vs: Vector2) -> void:
+	# S5-2：撤离引导条——左下自身上方（w=420，右侧字幕面板自 vs.x-312 起，960 宽不重叠）。
+	var phase: String = str(_model.get("phase", "prepare"))
+	var mission: Dictionary = _model.get("mission", {})
+	var me: Dictionary = _model.get("self", {})
+	var open: bool = bool(mission.get("extractionOpen", false))
+	var cd: float = float(mission.get("countdown", 0.0))
+	var in_zone: bool = bool(me.get("inZone", false))
+	var slots: int = (me.get("carrying", []) as Array).size()
+	var w: float = 420.0
+	var h: float = 46.0
+	var x: float = 12.0
+	var y: float = vs.y - 124.0 - 8.0 - h
+	var line1: String = ""
+	var line2: String = ""
+	var col1: Color = COL_TEXT
+	var col2: Color = COL_DIM
+	if phase == "prepare":
+		col1 = COL_DIM
+		line1 = "准备阶段 · 距行动开始 %d s" % int(round(cd))
+		line2 = "现在退出不结算 · 任务需带出 ≥2 件（含目标 1 件）"
+	elif phase == "extracting":
+		col1 = COL_GOOD
+		line1 = "登载中… 全员已在撤离区，正在核对带出物"
+		line2 = "即将显示结算面板（Enter / Esc 退出）"
+	elif open:
+		col1 = COL_GOOD
+		if in_zone:
+			line1 = "撤离窗已开启（剩余 %d s）· 你在撤离区内，等待全员到齐" % int(round(cd))
+		else:
+			line1 = "撤离窗已开启（剩余 %d s）· 进入撤离区自动登载" % int(round(cd))
+		line2 = "当前携带 %d 件 · 任务需带出 ≥2 件（含目标 1 件）" % slots
+	else:
+		col1 = COL_WARN
+		col2 = COL_WARN
+		line1 = "撤离窗未开启（距开窗 %d s）· 现在退出/关窗＝放弃本局，不结算" % int(round(cd))
+		line2 = "当前携带 %d 件 · 任务需带出 ≥2 件（含目标 1 件）· 开窗后全员进撤离区" % slots
+	_panel(Rect2(x, y, w, h))
+	_text(Vector2(x + 10, y + 19), line1, col1, 12)
+	_text(Vector2(x + 10, y + 37), line2, col2, 11)
+
+
+func _draw_menu(vs: Vector2) -> void:
+	# S5-2：退出确认浮层（Esc / 关窗触发）；遮罩 + 居中面板，不暂停联机。
+	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.01, 0.02, 0.02, 0.72), true)
+	var phase: String = str(_model.get("phase", "prepare"))
+	var mission: Dictionary = _model.get("mission", {})
+	var me: Dictionary = _model.get("self", {})
+	var open: bool = bool(mission.get("extractionOpen", false))
+	var cd: float = float(mission.get("countdown", 0.0))
+	var slots: int = (me.get("carrying", []) as Array).size()
+	var w: float = 540.0
+	var h: float = 244.0
+	var x: float = (vs.x - w) * 0.5
+	var y: float = (vs.y - h) * 0.5
+	_panel(Rect2(x, y, w, h))
+	_text(Vector2(x + 24, y + 36), "退出确认 · 本局尚未结算", COL_WARN, 20)
+	_text(Vector2(x + 24, y + 68), "现在退出＝放弃本局：携带物不入账，任务与解锁不结算。", COL_TEXT, 14)
+	_text(Vector2(x + 24, y + 92), "联机不会暂停；撤离需等撤离窗开启后全员进入撤离区。", COL_DIM, 12)
+	var win_txt: String = ("已开启（剩余 %d s）" % int(round(cd))) if open else ("未开启（距开窗 %d s）" % int(round(cd)))
+	_text(Vector2(x + 24, y + 124), "当前：%s · 撤离窗%s · 携带 %d 件" % [_phase_name(phase), win_txt, slots], COL_TEXT, 13)
+	draw_line(Vector2(x + 24, y + 144), Vector2(x + w - 24, y + 144), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 176), "Enter   确认退出（放弃本局，不结算）", COL_WARN, 14)
+	_text(Vector2(x + 24, y + 200), "Esc     返回继续行动", COL_GOOD, 14)
+	_text(Vector2(x + 24, y + 226), "提示：进入撤离区并等撤离窗开启，全员在区内即自动登载结算。", COL_DIM, 11)
 
 
 func _draw_settled(vs: Vector2, settled: Dictionary) -> void:
@@ -227,4 +303,8 @@ func _draw_settled(vs: Vector2, settled: Dictionary) -> void:
 		_text(Vector2(x + 24, uy), "解锁：" + "、".join(PackedStringArray(utxt)), Color(0.98, 0.84, 0.45, 0.98), 14)
 	else:
 		_text(Vector2(x + 24, uy), "解锁：无（单局带出 ≥2 件异常才解锁电池组）", COL_DIM, 12)
+	# S5-1（ADR-011）：落账失败/超时降级时服务端会在摘要附 settleError；正常结算无此键不显示。
+	var settle_err: String = str(settled.get("settleError", ""))
+	if settle_err != "":
+		_text(Vector2(x + 24, y + h - 42), "注意：本局未写入账本（%s）· 请截图告知主持者" % settle_err.substr(0, 46), COL_WARN, 12)
 	_text(Vector2(x + w - 168, y + h - 20), "按 Enter / Esc 退出", COL_TEXT, 13)

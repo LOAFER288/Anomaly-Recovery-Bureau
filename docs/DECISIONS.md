@@ -189,3 +189,47 @@
 - 2026-12-19 作者本人（已知全部规则、非盲测）通过导出 exe 连本机服务端试玩 2 场：`owner_solo_01` 作废空局（窗口 110s 被关、0 操作）；`owner_solo_02` 中途退出（128.2s、仅拾取 1 件浮石、试 5 种手势 + 13 次喊话 + 丢弃/重取，2:07 关窗，未到撤离窗、无结算）。归档见 `playtest/sessions/`。
 - 结论：仅证明导出 exe 的规范时长联机与输入链路可用；**不构成 §8.4 任何验收数据**，10 名外部真人试玩仍待执行。作者随后指示「继续开发」，本 Sprint 按授权推进 S4-1/S4-2。
 
+
+### ADR-011：S5-1 结算 sidecar 超时看门狗——降级收尾 + 孤儿任务回收
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint5）
+- **问题**：ADR-010 遗留——`WorkerThreadPool` 里的 `settle.py` 若挂起（python 卡死/磁盘抖动/sqlite 锁），任务永不返回 → `_settle_jobs` 永不为空 → `_settled_hold` 不累计、`_finish` 永远转 `_finish_reason_pending` → 服务端不收尾，客户端也收不到 `MSG_SETTLED`。
+- **决策**：
+  - `BAL.SETTLE_TIMEOUT_S = 10.0`（基础设施超时，不属 §9.2 玩法数值）；CLI `--settle-timeout-s=` 可覆盖（`≤0` 关闭看门狗）；非默认值打印 `TEST_OVERRIDE settle_timeout_s=`。
+  - 入队 job 记录 `enqueued_tick`。`_poll_settle_jobs` 对 `tid>=0` 且未完成、`tick - enqueued_tick ≥ round(timeout×30)` 的任务：打 `[SERVER] SETTLE_TIMEOUT jid= session= tick= waited_ticks= timeout_s=`；`task_id` 转入 `_orphan_settle_tasks`；用合成失败 box（`{settle:{ok:false,error:"sidecar_timeout after Xs"}}`）走既有 `_complete_settle_job` 错误分支 → `SETTLE_ERROR … detail=sidecar_timeout after Xs`；在线会话仍收到降级摘要 `MSG_SETTLED`（附可选键 `settleError`，**正常路径不出现**；`PROTOCOL_VERSION=2` 不变），标记 `settled_sessions`；离线归档路径（`deliver_sid==""`）只记日志不发送。
+  - 收尾不再等孤儿：`_settle_jobs` 清空后 `_settled_hold` 正常累计 10s → `DONE reason=settled_hold`。孤儿任务自然结束后由 `_reap_orphan_settle_tasks` 观察到 `is_task_completed` 时 `wait_for_task_completion` **恰好一次**回收并打 `SETTLE_TIMEOUT_DONE task= tick= timeouts=`；`DONE` 之后不再轮询。
+  - 测试夹具 `tests/integration/sidecar_hang_proxy.py`（仅测试用）：`op=settle` 挂起 `ARB_HANG_S` 秒后回迟到失败，其余 op 透传真实 `settle.py`。
+- **证据**：`tests/integration/run_settle_timeout_poc.sh` → **17/17 PASS**（`--settle-timeout-s=1`）：
+  - 场景 A（挂起 4s）：探针 SETTLED `total=0 penalties=1 reason=lost_cargo settleError=sidecar_timeout after 1.0s`；`SETTLE_TIMEOUT jid=1 session=s_01 … waited_ticks=30 timeout_s=1`；`SETTLE_ERROR … detail=sidecar_timeout after 1.0s` 恰 1 条（迟到结果被丢弃）；无成功 `SETTLE` 行；`SETTLE_TIMEOUT_DONE task=1 tick=552 timeouts=1`；DONE tick=751；账本 0 行；顺序 TIMEOUT(12) < PHASE_SETTLED(15) < 孤儿回收(16) < DONE(17)。
+  - 场景 B（挂起 12s）：`PHASE_SETTLED tick=452`、`DONE tick=751`（差 299 tick = 10s 保持）；DONE 早于孤儿自然结束（≈tick 782）→ 收尾未被挂起 sidecar 阻塞；无 `SETTLE_TIMEOUT_DONE`（DONE 后不再轮询）；账本 0 行。
+  - 既有 `run_settle_async_poc.sh` 仍 **8/8 PASS**、`run_exit_guard_poc.sh` **15/15 PASS**（探针日志追加 `settleError=` 字段，不影响旧断言）。
+- **未验证 / 风险**：看门狗**不能杀**已挂起的 python 进程（`OS.execute` 无超时/取消）——挂起期间该工作线程与 `_sidecar_mutex` 仍被占用，之后排队的结算任务会逐个同样超时降级（日志按会话各打一条 `SETTLE_TIMEOUT`）；`hello` 时同步读 `profile_unlocks` 的 `_run_sidecar` 不在看门狗覆盖内（仍待异步化）。默认 10s 阈值为拍定值，未在慢盘机器上实测标定。
+
+### ADR-012：S5-2 退出保护与撤离引导——关窗/Esc 退出确认 + 引导条 + 降级结算提示
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint5）
+- **问题**：S4-0 作者自测 `owner_solo_02` 在 2:07 直接关窗：未到撤离窗、无结算、无任何提示（灰盒单局「撤离窗未开时退出」缺少保护与引导）。
+- **决策**：
+  - `game_client.gd`：`_ready` 置 `get_tree().auto_accept_quit = false`；`_notification(NOTIFICATION_WM_CLOSE_REQUEST)` → `_on_close_request()`：已结算或未入局（`session_id==""`）直接 `_quit(0)`；行动中（含 prepare/extracting）仅置 `menu_open=true` 并打 `[CLIENT] EXIT_GUARD window_close_blocked phase= tick= carrying= menu=1`（不退出、不断线；多人联机不暂停）。
+  - `_unhandled_input`：浮层打开时只响应 Enter/KP_ENTER（`EXIT_CONFIRM phase= tick= carrying=` + `_quit(0)`）与 Esc（`EXIT_MENU open=false`），屏蔽其余按键；浮层关闭时 Esc 打开（`EXIT_MENU open=true`）；已结算仍 Enter/Esc 正常退出。
+  - `game_hud.gd`（model 新增布尔 `menu`）：`_draw_guidance` 左下自身面板上方 420×46 引导条——prepare 准备倒计时；active 未开窗红字「撤离窗未开启（距开窗 N s）· 现在退出/关窗＝放弃本局，不结算」+ 携带数/任务条件；开窗后绿字「进入撤离区自动登载」或「你在撤离区内，等待全员到齐」；extracting「登载中…」；`_draw_menu` 居中退出确认浮层（当前相位/撤离窗/携带 + Enter 确认退出 + Esc 返回 + 联机不暂停提示）；`_draw_settled` 对 `settleError`（ADR-011）追加「本局未写入账本（…）· 请截图告知主持者」警示行；`_draw_hint` 补「Esc 退出确认」并上移至引导条上方（`y = vs.y - 184`）。
+  - 无协议变更（`menu` 仅在本地 HUD model）。
+- **证据**：
+  - `tests/integration/run_exit_guard_poc.sh` → **15/15 PASS**：真实 `game_client.tscn` 在 `exit_guard_poc.gd` 中 headless 实例化连真服务端——`auto_accept_quit=false`；投递 `NOTIFICATION_WM_CLOSE_REQUEST` → `EXIT_GUARD window_close_blocked phase=active`、`menu_open=true` 未退出；`Input.parse_input_event` 发 Esc → `EXIT_MENU open=false`、仍在线且 state 计数 280→298 继续增长；再 Esc → `EXIT_MENU open=true`；Enter → `EXIT_CONFIRM phase=active` + `QUIT code=0`，探针进程 exit 0；服务端仅 JOIN + REJOIN_GRACE/EXPIRED，无 EXTRACT/SETTLE/SETTLE_ERROR，账本 0 行，`DONE reason=settled_hold`。
+  - 目检截图（`tests/view_poc/hud_states_shot.gd`，窗口渲染假 model 驱动真实 HUD）：`tests/graybox_poc/out/hud_guidance_closed.png`、`hud_guidance_open.png`、`hud_menu.png`、`hud_settled_degraded.png`——主理人逐张目检，文字不溢出、不与自身/字幕面板重叠（首轮发现操作提示与引导条重叠，已上移修复并复拍）。
+- **未验证 / 风险**：以投递 `NOTIFICATION_WM_CLOSE_REQUEST` 等价模拟关窗，未做 OS 级鼠标点关闭按钮的实测；Web 导出/浏览器无法拦截关闭标签页（仅 Esc 浮层有效，且游戏内 Esc 需页面先有键盘焦点）；引导条与浮层文案对真人可理解度待 §8.4 试玩反馈。
+
+### ADR-013：S5-3 4 人满员并发结算与长局稳定性压测（兼修：撤离后输入缓冲堆积、机器人绕航点）
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint5）
+- **问题**：ADR-010/011 遗留「4 人满员同时结算 + 高并发写库稳定性未压测」；S4 清单另列「4 人满员/长时稳定性」。
+- **决策**：
+  - **服务端** `_handle_input`：`settled_sessions.has(sid)` 或 `not sim.world["players"].has(sid)`（已撤离/未入局）→ 只推进 `last_seq` 后返回，不再写入输入缓冲。原因：撤离后到收到 `SETTLED` 之间客户端仍按 30Hz 发 1–3s 输入，而 world 中已无该玩家、缓冲只进不出，4 人实测 `s_04` 触发 `AUDIT bufferOverflow` ×7。
+  - **机器人**（`game_bot.gd`，仅测试用）：`_goto` 航点推进阈值 16→18u，且「下一航点比当前航点近 4u 以上即推进」；新增 3s 无进展看门狗（距目标未拉近 6u 即换路 + 侧移，`goal_*` 字段）；`_work_tick` 取件 9s 靠不近 → 放弃该件 `ABANDON_FETCH`；扫描角 7s 到不了 → 跳过 `ABANDON_SCANPT`。原因：4 人首轮中 `botA1` 围绕 `r5` 扫描角航点打转约 220s（绕圈移动不触发旧「静止」卡住判定），其余 3 人在撤离区等到 `tick_limit` 超时。
+  - **新回归** `run_fullroom_poc.sh` + `fullroom_check.py`：1 服务端（`--seed=7 --window-open=2 --window-close=300 --tick-limit=8400 --rejoin-grace=2 --enemy-count=0`）+ 4 机器人（2A+2B 错峰 0.3s，`--max-wall=290`）。**25 条断言**：4 报告 exit0 / 会话 s_01..s_04 / 徽记 1..4 / 同 seed / 2A+2B；4 人 SETTLED 无 `settleError`；JOIN×4、EXTRACT `missionComplete` 一致、SETTLE×4 `duplicate=false` 且累计 `rows` 为 1..4；每人 total == Σrecovered +（完成 ? 20 : 0）、无罚项、带出 ≥2 件者解锁 `battery_pack`；账本 rows=4、会话与逐人 total/extractionId 一致、总和一致、解锁按昵称落库；日志无 `SETTLE_ERROR/SETTLE_TIMEOUT/PERSIST_ERROR/PROFILE_ERROR/SCRIPT ERROR/ERROR`、无 `AUDIT`、无 `bufferOverflow`；`PHASE_SETTLED outcome=extracted`、`DONE reason=settled_hold outcome=extracted`、`DONE−PHASE_SETTLED∈[298,330]`、DONE tick 与 READY→DONE 墙钟×30 偏差 ≤2.5s。
+  - 已接入 `run_all.sh`（18 步，`--skip-e2e` 时跳过 fullroom）与 `.github/workflows/ci.yml`（runner 未实跑）。
+- **证据**：
+  - 首轮（修 bot 前）：4 人 290s `wall_timeout`（code=3）失败，如实留档。
+  - 修 bot 后第 1 次（修 `_handle_input` 前）：4 人同 tick 登载（tick 4811 `EXTRACT s_03 … missionComplete=true`），4 条 SETTLE rows 1→4（约 1.6s 内 4 个 python 串行落账完毕），`PHASE_SETTLED` 4859，`DONE` 5158，wall 172.2s、节拍偏差 0.26s；暴露 `AUDIT bufferOverflow session=s_04` ×7。
+  - 修 `_handle_input` 后第 2 次：`EXTRACT s_03 x_s_03_4911_1 missionComplete=true tick=4911` → `SETTLE s_01 total=20` / `s_02 total=25` / `s_03 total=40 unlocks=["battery_pack"]` / `s_04 total=24` → `PHASE_SETTLED 4971` → `DONE 5270`；4 bot exit 0、4 份 SETTLED 无 `settleError`、账本 4 行合计 109、AUDIT=0、节拍偏差 0.34s；修正后的断言器对该次日志 **25/25 PASS**（两次运行物品归属不同——第 2 次 s_01 空手仅得 +20 奖励——断言按数据驱动口径判定）。最终 `run_all.sh` 18 步 **730s 全绿**中 fullroom 步骤 **25/25 PASS**（wall 187.69s：`EXTRACT s_03 x_s_03_5261_1 missionComplete=true tick=5261` → `SETTLE s_01 20 / s_02 25 / s_03 40 unlocks=[battery_pack] / s_04 24` rows 1→4 → `PHASE_SETTLED 5317` → `DONE 5616`）。
+- **未验证 / 风险**：仅 seed=7、`--enemy-count=0`（听伥默认 1 在 4 人下未压测）；4 人同时断线/同时宽限过期未测；未注入磁盘/GC 秒级停顿；CI runner 未实跑。

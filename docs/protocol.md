@@ -213,11 +213,12 @@ SettlementSummary = {
   "total": 8,
   "durabilityChanges": [ {"itemId":"i_07","delta":-5} ],
   "unlocks": ["battery_pack"],   # 可选；带出 ≥2 件解锁，无解锁为 []
-  "serverTime": 0
+  "serverTime": 0,
+  # "settleError": "sidecar_timeout after 10.0s"  # 可选（S5-1/ADR-011）：仅落账失败或超时降级时出现；正常结算无此键
 }
 ```
 
-结算由服务端单次事务写入旁路 SQLite；同一 `sessionId + extractionId` 重复提交不会产生第二条流水。客户端永不提交结算结果值。
+结算由服务端单次事务写入旁路 SQLite（S4-2 起在 WorkerThreadPool 线程执行、`_sidecar_mutex` 串行，不阻塞 30Hz tick）；同一 `sessionId + extractionId` 重复提交不会产生第二条流水。客户端永不提交结算结果值。正常路径 `settled.payload` 字段集不含 `settleError`；仅当 sidecar 失败或超过 `--settle-timeout-s`（默认 10s）看门狗阈值时，服务端降级下发摘要并附 `settleError`（HUD 显示「本局未写入账本」）。
 
 ---
 

@@ -4,6 +4,8 @@
 #   → 每 state 组 view_model 喂 ArbGrayboxDraw、set_lights 喂 ArbLightingLayer、Camera2D 跟随本地玩家
 #   → 意图：E 最近可见物品 recover / Q drop / 1–6 gesture / T speak / 撤离区+开窗自动 extract（周期 0.5s ≤2Hz）
 #   → settled 结算面板（Enter/Esc 退出）。
+#   → 退出保护（S5-2，ADR-012）：行动中关窗（NOTIFICATION_WM_CLOSE_REQUEST）或按 Esc 不直接退出，而是打开
+#     退出确认浮层（menu_open：Enter 确认放弃本局不结算 / Esc 返回）；已结算（settled）时 Enter/Esc 正常退出。
 # 依赖：res://game/shared/{protocol,balance}.gd、res://game/client/{game_hud,remote_interpolator}.gd、
 #   res://game/client/view/lighting_layer.tscn（ArbLightingLayer, layer 10）、ArbGrayboxDraw（class_name, layer 0）。
 # 不引用 server/；HUD 在 CanvasLayer layer=20。
@@ -71,6 +73,7 @@ var intent_id: int = 0
 var intent_seq: int = 0
 var last_extract_at: float = -100.0
 var settled_payload: Dictionary = {}
+var menu_open: bool = false   # S5-2：退出确认浮层（Esc / 关窗触发；不暂停联机，仅本地拦截退出）
 var captions: Array = []
 var interps: Dictionary = {}
 var remote_last_seen: Dictionary = {}
@@ -96,6 +99,8 @@ var _quitting: bool = false
 
 
 func _ready() -> void:
+	# S5-2（ADR-012）：关窗不再直接退出——改由 _notification(NOTIFICATION_WM_CLOSE_REQUEST) 进退出确认。
+	get_tree().auto_accept_quit = false
 	# Web 导出（浏览器）只能走 WebSocketMultiplayerPeer，且默认连页面同主机的 8920 端口；命令行参数仍可覆盖。
 	if OS.has_feature("web"):
 		transport_mode = "ws"
@@ -208,6 +213,23 @@ func _quit(code: int) -> void:
 	print("[CLIENT] QUIT code=", code, " phase=", phase, " tick=", server_tick, " states=", state_count,
 		" elapsed=%.1f" % elapsed)
 	get_tree().quit(code)
+
+
+# S5-2（ADR-012）：关窗/退出保护。已结算或尚未入局直接退出；行动中（含 prepare/extracting）只打开确认浮层。
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_on_close_request()
+
+
+func _on_close_request() -> void:
+	if _quitting:
+		return
+	if not settled_payload.is_empty() or session_id == "":
+		_quit(0)
+		return
+	menu_open = true
+	print("[CLIENT] EXIT_GUARD window_close_blocked phase=", phase, " tick=", server_tick,
+		" carrying=", carrying.size(), " menu=1")
 
 
 # =========================================================================
@@ -466,6 +488,7 @@ func _build_hud_model() -> Dictionary:
 		"teammates": tm,
 		"captions": caps,
 		"settled": settled_out,
+		"menu": menu_open,
 	}
 
 
@@ -564,6 +587,20 @@ func _unhandled_input(event: InputEvent) -> void:
 			_quit(0)
 		return
 	if session_id == "" or not static_ready:
+		return
+	# S5-2：退出确认浮层打开时只响应 Enter（确认退出，不结算）/ Esc（返回继续），屏蔽其余按键。
+	if menu_open:
+		if key == KEY_ENTER or key == KEY_KP_ENTER:
+			print("[CLIENT] EXIT_CONFIRM phase=", phase, " tick=", server_tick, " carrying=", carrying.size())
+			menu_open = false
+			_quit(0)
+		elif key == KEY_ESCAPE:
+			menu_open = false
+			print("[CLIENT] EXIT_MENU open=false phase=", phase, " tick=", server_tick)
+		return
+	if key == KEY_ESCAPE:
+		menu_open = true
+		print("[CLIENT] EXIT_MENU open=true phase=", phase, " tick=", server_tick)
 		return
 	if key == KEY_F:
 		if battery > 0.0:

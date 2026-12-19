@@ -119,6 +119,12 @@ var path_plan_time: float = -100.0
 var stuck_ref: Vector2 = Vector2.ZERO
 var stuck_check_t: float = 0.0
 var stuck_events: int = 0
+# S5-3（ADR-013）：4 人满员压测暴露的机器人鲁棒性——绕航点打转 / 长时间无法接近目标时放弃并换路。
+var goal_ref: Vector2 = Vector2(-99999.0, -99999.0)
+var goal_best: float = INF
+var goal_stall_t: float = 0.0
+var scan_goal_t: float = 0.0
+var fetch_goal_t: float = 0.0
 var nudge_dir: Vector2 = Vector2.RIGHT
 var nudge_until: float = -1.0
 
@@ -719,6 +725,7 @@ func _work_tick(delta: float) -> String:
 		return "goal"
 	if fetch_id == "":
 		_pick_fetch()
+		fetch_goal_t = 0.0
 	if fetch_id != "":
 		if my_carrying.has(fetch_id) or ignored_items.has(fetch_id):
 			fetch_id = ""
@@ -733,6 +740,15 @@ func _work_tick(delta: float) -> String:
 					aim_cmd = (pos - my_pos).normalized()
 				if dist > 50.0:
 					_goto(pos, 30.0, delta, false)
+					fetch_goal_t += delta
+					if fetch_goal_t >= 9.0:
+						# 9s 仍靠不近目标（被卡/目标在障碍后）→ 放弃该件，换件或继续扫描
+						ignored_items[fetch_id] = true
+						print("[BOT] ABANDON_FETCH role=", role, " item=", fetch_id, " t=%.1f" % elapsed)
+						fetch_id = ""
+						fetch_goal_t = 0.0
+						path_valid = false
+						return "working"
 					if dist > 96.0 and not neg_oob_sent.has(fetch_id) and _intent_idle() and elapsed >= recover_retry_at:
 						neg_oob_sent[fetch_id] = true
 						_queue_intent("recover", {"itemId": fetch_id}, "neg_oob")
@@ -750,7 +766,15 @@ func _work_tick(delta: float) -> String:
 	var dist_sp: float = my_pos.distance_to(sp)
 	if dist_sp > 20.0:
 		_goto(sp, 14.0, delta, true)
+		scan_goal_t += delta
+		if scan_goal_t >= 7.0:
+			# 7s 到不了该扫描点 → 跳过此角，继续本房其余点 / 下一个房间
+			print("[BOT] ABANDON_SCANPT role=", role, " left=", scan_points.size(), " t=%.1f" % elapsed)
+			scan_points.pop_front()
+			scan_goal_t = 0.0
+			path_valid = false
 		return "working"
+	scan_goal_t = 0.0
 	move_cmd = Vector2.ZERO
 	spin_t += delta
 	aim_cmd = Vector2(cos(spin_angle), sin(spin_angle))
@@ -820,6 +844,7 @@ func _start_next_room() -> bool:
 		pts.remove_at(bi)
 	scan_points = ordered
 	spin_t = 0.0
+	scan_goal_t = 0.0
 	notes.append("scan_room:" + bid)
 	print("[BOT] SCAN_ROOM role=", role, " room=", bid, " t=%.1f" % elapsed)
 	return true
@@ -838,12 +863,16 @@ func _plan(target: Vector2) -> void:
 
 
 func _goto(target: Vector2, arrive_r: float, delta: float, aim_along: bool = true) -> bool:
-	if my_pos.distance_to(target) <= arrive_r:
+	var dist: float = my_pos.distance_to(target)
+	if dist <= arrive_r:
 		move_cmd = Vector2.ZERO
 		return true
 	if (not path_valid) or (path_goal - target).length() > 6.0 or (elapsed - path_plan_time) > 1.8:
 		_plan(target)
-	while path_i < path.size() and my_pos.distance_to(path[path_i]) < 16.0:
+	while path_i < path.size() and my_pos.distance_to(path[path_i]) < 18.0:
+		path_i += 1
+	# 已越过当前航点（下一航点明显更近）→ 直接推进，避免围绕航点画圈
+	while path_i + 1 < path.size() and my_pos.distance_to(path[path_i + 1]) + 4.0 < my_pos.distance_to(path[path_i]):
 		path_i += 1
 	var wp: Vector2 = target
 	if path_i < path.size():
@@ -855,6 +884,26 @@ func _goto(target: Vector2, arrive_r: float, delta: float, aim_along: bool = tru
 	move_cmd = d.normalized()
 	if aim_along:
 		aim_cmd = move_cmd
+	# 进度看门狗：3s 内距目标没有拉近 6u 以上 → 视为受阻，换路 + 侧移
+	if (target - goal_ref).length() > 6.0:
+		goal_ref = target
+		goal_best = dist
+		goal_stall_t = 0.0
+	elif dist < goal_best - 6.0:
+		goal_best = dist
+		goal_stall_t = 0.0
+	else:
+		goal_stall_t += delta
+		if goal_stall_t >= 3.0:
+			goal_stall_t = 0.0
+			goal_best = dist
+			path_valid = false
+			stuck_events += 1
+			nudge_dir = Vector2(-move_cmd.y, move_cmd.x)
+			if stuck_events % 2 == 0:
+				nudge_dir = -nudge_dir
+			nudge_until = elapsed + 0.4
+			notes.append("stuck:%d" % stuck_events)
 	return false
 
 

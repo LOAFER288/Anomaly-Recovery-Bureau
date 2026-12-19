@@ -70,15 +70,17 @@ godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role
 | `1`–`6` | 预设手势：停 / 跟我走 / 危险 / 我没事 / 需救援 / 照这边（`gesture`） |
 | `T` | 预设喊话（`speak`，产生 voice 信号） |
 | 走进撤离区 | 窗口开启时自动请求撤离（`extract`，≤2Hz；服务端按登载协议裁决） |
+| `Esc` | 行动中打开/关闭「退出确认」浮层（联机不暂停）：浮层内 `Enter` 确认退出（放弃本局，不结算）· `Esc` 返回 |
+| 关窗（窗口关闭按钮） | 行动中同样被拦为退出确认浮层；已结算或未入局时直接退出 |
 | `Enter` / `Esc` | 结算面板出现后退出客户端 |
 
-HUD（最小）：相位/任务/倒计时、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、倒地救援提示、结算面板。无小地图。
+HUD（最小）：相位/任务/倒计时、撤离引导条（未开窗时红字警示「现在退出/关窗＝放弃本局，不结算」、开窗后提示进撤离区、登载中）、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、倒地救援提示、结算面板（落账失败/超时时显示「本局未写入账本」警示）。无小地图。
 
 ## 测试与证据
 
 ```bash
-# 总回归（15 步，≈7.5 分钟；不含需显示环境的窗口类）
-bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws 两个慢项
+# 总回归（18 步，≈12 分钟；不含需显示环境的窗口类）
+bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws+fullroom 三个慢项
 # 导出（需已安装 4.8.stable 导出模板；产物在 build/，不入库）
 godot --headless --path . --export-release "Windows Desktop" build/windows/AnomalyRecoveryBureau.exe
 godot --headless --path . --export-release "Web" build/web/index.html
@@ -91,7 +93,7 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→settle_async→e2e→reconnect→ws_transport | 15 步 446s 全绿 |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→settle_async→settle_timeout→exit_guard→e2e→ws_transport→fullroom→reconnect | 18 步 730s 全绿（Sprint5） |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI/任务/结算数值 | 127 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
@@ -101,8 +103,11 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_export_runtime_smoke.sh`（S3-6） | 导出 Windows exe 联机运行（ENet）+ Web 构建 Chrome 实加载联机（ws）+ 截图 | 12 断言 |
 | `run_tide_secondary_poc.sh`（S4-1） | 回声潮二次放大：异常内部噪声 ×2/失真/重播/阈值/豁免/上限/确定性 | 11 断言 |
 | `run_settle_async_poc.sh`（S4-2） | 异步结算：关窗失败 SETTLED（total=0/lost_cargo）、落账 1 行、SETTLE 先于 PHASE_SETTLED、DONE | 8 断言 |
+| `run_settle_timeout_poc.sh`（S5-1） | 结算 sidecar 挂起（代理夹具）：超时降级 SETTLED+`settleError`、SETTLE_ERROR、孤儿回收、收尾不被阻塞 | 17 断言 |
+| `run_exit_guard_poc.sh`（S5-2） | 真实 `game_client.tscn` headless 驱动：关窗被拦、Esc 浮层开/关、取消后行动继续、Enter 确认退出且不结算 | 15 断言 |
+| `run_fullroom_poc.sh`（S5-3） | 1 服务端 + 4 机器人（2A+2B）满员整局：同 tick 登载、4 路并行结算串行落账、解锁落库、无 AUDIT/ERROR、节拍偏差 | 25 断言 |
 
-> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、e2e、reconnect 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI。
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、exit_guard、e2e、reconnect、pred_wall、unlock_persist、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI。
 
 ## 技术栈（D1=B：Godot 4.8 原生）
 

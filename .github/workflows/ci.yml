@@ -86,6 +86,14 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_settle_async_poc.sh
+      - name: 回归：结算 sidecar 超时看门狗（S5-1，挂起代理 + 降级收尾 + 孤儿回收，17 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_settle_timeout_poc.sh
+      - name: 回归：退出保护与撤离引导（S5-2，真实 game_client headless 驱动，关窗/Esc/Enter，15 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_exit_guard_poc.sh
       - name: 回归：灰盒端到端（real ENet：1 server + 2 headless bot，99 条断言）
         # 实测耗时约 2.5 分钟（seed=7 真实寻路，tick 预算与墙钟无关）。
         # TEST OVERRIDE：window-open=8 / window-close=180 / tick-limit=6000 / enemy-count=0（见脚本头注释）。
@@ -108,6 +116,10 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_ws_transport_poc.sh
+      - name: 回归：4 人满员并发结算 + 长局稳定性（S5-3，1 server + 4 bot，约 3 分钟，25 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_fullroom_poc.sh
       # 不跑（需桌面显示环境，GitHub hosted runner 无显示；本机实测结果见 docs/engine-reference/godot/README.md §10/§11）：
       #   - tests/view_poc/run_view_poc.sh （diag 窗口渲染 53 条）
       #   - tests/integration/run_graybox_client_smoke.sh （窗口截图）
