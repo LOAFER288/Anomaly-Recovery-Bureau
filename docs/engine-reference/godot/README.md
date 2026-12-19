@@ -55,12 +55,12 @@ CI 已按此顺序编排（先导入，后逐脚本 `--check-only`）。
 
 ---
 
-## 3. 知识缺口（摘自 docs/protocol.md §7，全部 [未实测]）
+## 3. 知识缺口（摘自 docs/protocol.md §7；K1/K2 已于 2026-12-19 实测，见 §4）
 
 | # | 项 | 当前状态 | 核实方式 |
 |---|---|---|---|
-| K1 | `MultiplayerSpawner` + 双 `MultiplayerSynchronizer` 在 4.8 stable 下 band=0 是否真正不下发、无残留 | 未实测 | 装 4.8 后最小 headless PoC，抓客户端节点树与包 |
-| K2 | `set_visibility_for` / `update_visibility` 与 30Hz tick 的精确时序、`visibility_update_mode=VISIBILITY_PROCESS_NONE` | 未实测 | PoC 打点 + gdUnit4 断言 |
+| K1 | `MultiplayerSpawner` + 双 `MultiplayerSynchronizer` 在 4.8 stable 下 band=0 是否真正不下发、无残留 | **[已实测，部分失败]** band=0 不下发/无残留成立；但 band=1 泄露 L2 字段，stub-only 不成立，详见 §4 | 双 headless 客户端抓节点树与字段；回退方案已实测 PASS |
+| K2 | `set_visibility_for` / `update_visibility` 与 30Hz tick 的精确时序、`visibility_update_mode=VISIBILITY_PROCESS_NONE` | **[已实测]** `update_visibility()` 在无 filter 时不改变 `set_visibility_for` 的结果；`VISIBILITY_PROCESS_NONE` 下只 call `set_visibility_for` 不触发 spawner 生成，必须配合 `update_visibility()`；详见 §4 | PoC 打点 + 双客户端节点树断言 |
 | K3 | `SceneMultiplayer` 认证钩子在 4.8 的时序与重连 peer ID 绑定 | 未实测 | 4.8 类参考 + 双客户端重连测试 |
 | K4 | `server_relay=false` 是否确实阻断客户端间转发；另含 gdUnit4 v6.2.3 对 4.8 stable 的兼容性（官方表显示 v6.2.x 只到 4.7.1，4.8 由 master/v7.0.0 支持） | 未实测（本 Sprint 因无网络未装 addon）；版本冲突已核实 | 4.8 实跑 + 抓包；安装 addon 后跑空套件并决定升级 v7.0.0 与否 |
 | K5 | RPC 动态节点 `add_child(..., force_read_name)` 的 4.8 精确签名 | 未实测 | 4.8 类参考 + 实跑 |
@@ -70,5 +70,76 @@ CI 已按此顺序编排（先导入，后逐脚本 `--check-only`）。
 | K9 | `HTTPClient` 在 headless 下调用本机 Python 旁路服务的行为 | 未实测 | 最小连通测试 |
 | K10 | `WebSocketMultiplayerPeer` 实际吞吐与延迟（D2 未拍板） | 未实测 | 若 D2 要求 Web 再做专项 PoC |
 
-> 上述 K 项在核实前一律按设计意图处理；任何实现不得声称"已验证"。
+> 除 K1/K2 外，其余 K 项在核实前一律按设计意图处理；任何实现不得声称"已验证"。
 > 核实后更新本表并在此文件留档。版本/协议变更须同步 `docs/protocol.md` §7。
+
+---
+
+## 4. K1/K2 实测结论（T5-S1-VIS，2026-12-19）
+
+**PoC 文件**：`game/server/visibility_poc.gd` + `game/server/visibility_entity.gd` +
+`tests/integration/vp_entity.tscn` + `tests/integration/visibility_poc_client.gd` +
+`tests/integration/run_visibility_poc.sh`。真实 ENet localhost:8910，1 个 headless 服务端 + 2 个 headless 客户端，
+band 由 `ArbVisibility.compute_band()` 计算（0→1→2→0），客户端抓真实节点树与真实复制字段/字节包。
+
+### 4.1 双同步器方案（`--use-update-visibility`）：**部分通过，L1 泄露 → 不可作为安全边界**
+
+实测输出摘录（服务端）：
+```
+[SERVER] PHASE 1 computed_band=1 walls=0
+[SERVER] UPDATE_VIS peer=... L1 false->false L2 false->false
+[SERVER] VIS peer=... band=1 L1=true L2=false
+```
+实测输出摘录（客户端，band=1 窗口）：
+```
+[CLIENT] SAMPLE t=5.43 present=true nodes=5 band=1 stub_x=300 surface=L2_SURFACE_MARKER x=123
+[CLIENT] EVAL samples=69 first_present=25 last_present=44 saw_b1=10 saw_b2=10 bad_b1=10 bad_b2=0
+[CLIENT] PASS L0(band=0)：客户端节点树无实体节点、无字段包
+[CLIENT] FAIL L1(band=1)：仅 stub 七字段，L2 完整字段未泄露
+[CLIENT] PASS L2(band=2)：拿到完整可观察字段
+[CLIENT] PASS band 2→0：实体节点被 despawn，无旧状态残留
+```
+结论：
+- **K1 部分成立**：band=0 时实体节点确实不在客户端节点树（nodes=2，无字段），2→0 时节点被 despawn 且无残留。
+- **K1 关键失败**：服务端 `L2Sync` 对该 peer 为不可见，但客户端在 band=1 仍收到了 L2 完整字段
+  （`surface=L2_SURFACE_MARKER`、`x=123`）。**双同步器无法保证 L1 stub-only**，不能作为信息保密边界。
+- **K2**：`visibility_update_mode=VISIBILITY_PROCESS_NONE` 下只 `set_visibility_for()` 不调用
+  `update_visibility()` 时，客户端节点始终不生成；调用后节点按 band 生成/despawn。
+  无 visibility filter 时 `update_visibility(peer)` **不会**改写 `set_visibility_for()` 设的值
+  （实测 `false->false`、`true->true`），故正确顺序是 `update_visibility(peer)` 后再
+  `set_visibility_for(peer, bool)`；本 PoC 采用该顺序。
+- 两客户端结果一致，非偶发。
+
+### 4.2 回退方案（`--fallback`，`SceneMultiplayer.send_bytes` 逐客户端 payload）：**四条断言全 PASS**
+
+服务端按 band 构造 payload 并 `send_bytes(bytes, peer_id, TRANSFER_MODE_RELIABLE, 0)`；
+band=0 时**一个字节都不发**；客户端由 `peer_packet(id, bytes)` 收包，超时 0.6s 无包即清空状态。
+实测输出摘录（服务端）：
+```
+[SERVER] PAYLOAD peer=... band=0 bytes=0 (L0 不发任何包)
+[SERVER] PAYLOAD peer=... band=1 bytes=133 keys=["t","tick","band","id","stub_x","stub_y","silhouetteId","facingBand","identityMark"]
+[SERVER] PAYLOAD peer=... band=2 bytes=268 keys=[...,"x","y","surface","cue","healthBand","flashlightOn","alertBand","carrying"]
+```
+实测输出摘录（两个客户端各自）：
+```
+[CLIENT] PACKET#1 bytes=133 keys=["band","facingBand","id","identityMark","silhouetteId","stub_x","stub_y","t","tick"]
+[CLIENT] EVAL samples=69 first_present=27 last_present=48 saw_b1=9 saw_b2=13 bad_b1=0 bad_b2=0
+[CLIENT] PASS L0(band=0)：客户端节点树无实体节点、无字段包
+[CLIENT] PASS L1(band=1)：仅 stub 七字段，L2 完整字段未泄露
+[CLIENT] PASS L2(band=2)：拿到完整可观察字段
+[CLIENT] PASS band 2→0：实体节点被 despawn，无旧状态残留
+[CLIENT] RESULT PASS
+```
+结论：**回退方案满足全部三条数据授权断言且无残留**，应作为正式实现路线；
+双同步器方案不得用于保密判定。已知工程代价：需自研增量/序列化/时序（PoC 用 5Hz JSON 快照，
+正式实现应改为二进制紧凑编码 + 差量），客户端需处理"无包=不可见"的超时清理。
+退出时服务端出现 1 个 CanvasItem RID / ObjectDB 泄漏警告（PoC 中 fallback 实体未 `free()`），
+属 PoC 清理问题，正式实现需修复。
+
+### 4.3 复现命令
+
+```
+K1/K2 双同步器（预期 FAIL）：bash tests/integration/run_visibility_poc.sh sync
+回退方案（预期 PASS）：    bash tests/integration/run_visibility_poc.sh fallback
+```
+服务端/客户端脚本也可分别手工运行；`--fallback` 必须同时传给服务端与客户端。
