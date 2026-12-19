@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # T5-S1-SILHOUETTE（S1-11）集成测试：1 服务端 + 2 headless 客户端。
 # 覆盖：L1 stub 仅七字段、姿态 stand→down→trapped→stand、六类手势逐一可通过、
-#   冷却/非法手势/伪造 silhouetteId/同 tick 刷屏被拒且不广播、identityMark 正交不变。
+#   冷却/非法手势/伪造 silhouetteId/同 tick 刷屏被拒且不广播、identityMark 正交不变；
+#   首步另跑 silhouette_window_poc.gd（纯核心）：seen_seqs 300 条滑窗裁剪（第 301 条驱逐第 1 条、窗口≤300）。
 # 回归：run_intent_settle_poc.sh（内部含 anomaly / prediction / net / schema）。
 # 退出码：PASS=0 / FAIL 非 0。
 # 用法：bash tests/integration/run_silhouette_poc.sh
@@ -13,6 +14,19 @@ LOG_DIR="${TMPDIR:-/tmp}/arb_silhouette_poc"
 mkdir -p "$LOG_DIR"
 
 echo "[RUNNER] project=$PROJECT_ROOT log_dir=$LOG_DIR"
+
+# ---- 首步：seen_seqs 300 滑窗定向断言（纯核心；T6-S2-HARDEN 新增，见 silhouette_window_poc.gd）----
+echo "===== seen_seqs 300 滑窗断言（silhouette_window_poc.gd）====="
+WIN_RC=1
+for attempt in 1 2 3; do
+  "$GODOT_BIN" --headless --path "$PROJECT_ROOT" -s res://tests/integration/silhouette_window_poc.gd > "$LOG_DIR/window.log" 2>&1
+  WIN_RC=$?
+  if grep -q "\[WINDOW\] RESULT" "$LOG_DIR/window.log" 2>/dev/null; then break; fi
+  echo "[RUNNER] WARN 滑窗断言启动失败 attempt=$attempt（重试）"
+  sleep 0.3
+done
+grep -E "\[WINDOW\] (PASS|FAIL|SUMMARY|RESULT)" "$LOG_DIR/window.log" | head -20
+
 "$GODOT_BIN" --headless --path "$PROJECT_ROOT" -s res://game/server/silhouette_server.gd \
   > "$LOG_DIR/server.log" 2>&1 &
 SERVER_PID=$!
@@ -45,6 +59,8 @@ echo "===== client_b.log（结论） ====="
 grep -E "CLIENT\] (WELCOME|PASS|FAIL|RESULT)" "$LOG_DIR/client_b.log" | head -30
 
 FAILED=0
+[ "$WIN_RC" -eq 0 ] || { echo "[RUNNER] FAIL 滑窗断言 rc=$WIN_RC"; FAILED=1; }
+grep -q "\[WINDOW\] RESULT PASS" "$LOG_DIR/window.log" || { echo "[RUNNER] FAIL 滑窗断言无 RESULT PASS"; FAILED=1; }
 [ "$RC_A" -eq 0 ] || { echo "[RUNNER] FAIL client_a rc=$RC_A"; FAILED=1; }
 [ "$RC_B" -eq 0 ] || { echo "[RUNNER] FAIL client_b rc=$RC_B"; FAILED=1; }
 grep -q "RESULT PASS" "$LOG_DIR/client_a.log" || { echo "[RUNNER] FAIL client_a 无 RESULT PASS"; FAILED=1; }

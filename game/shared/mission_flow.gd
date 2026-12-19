@@ -25,27 +25,36 @@ var fail_reason: String = ""
 var progress: int = 0
 var extraction_open: bool = false
 var countdown: float = BAL.EXTRACTION_OPEN_S
+var open_at: float = BAL.EXTRACTION_OPEN_S   # active 起算开窗秒数（测试可用 opts 覆盖）
+var close_at: float = BAL.EXTRACTION_OPEN_S + BAL.EXTRACTION_WINDOW_S
 var extracted: Dictionary = {}      # sessionId -> {tick, extractionId, carried:[...]}
 var events: Array = []
 
 
-func _init(map: Dictionary, _item_meta: Dictionary, _room_seed_value: int) -> void:
+func _init(map: Dictionary, _item_meta: Dictionary, _room_seed_value: int, opts: Dictionary = {}) -> void:
 	target_category = str(map.get("targetCategory", ""))
 	mission_id = BAL.MISSION_ID_PREFIX + target_category
 	extraction_rect = map.get("extraction", {}).duplicate(true)
+	if opts.has("window_open_s"):
+		open_at = float(opts["window_open_s"])
+	if opts.has("window_close_s"):
+		close_at = float(opts["window_close_s"])
+	if close_at <= open_at:
+		close_at = open_at + BAL.EXTRACTION_WINDOW_S
+	countdown = open_at
 
 
 func window_close_elapsed() -> float:
-	return BAL.EXTRACTION_OPEN_S + BAL.EXTRACTION_WINDOW_S
+	return close_at
 
 
 func update(p_tick: int, active_elapsed: float, players: Dictionary, items: Dictionary, _dt: float) -> void:
 	if outcome != "active":
 		return
 	# ---- 时间轴：开窗 / 倒计时 / 关窗失败 ----
-	if active_elapsed < BAL.EXTRACTION_OPEN_S:
+	if active_elapsed < open_at:
 		extraction_open = false
-		countdown = maxf(0.0, BAL.EXTRACTION_OPEN_S - active_elapsed)
+		countdown = maxf(0.0, open_at - active_elapsed)
 	else:
 		if not extraction_open:
 			extraction_open = true

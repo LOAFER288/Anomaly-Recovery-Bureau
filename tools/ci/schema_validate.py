@@ -24,6 +24,7 @@ CANONICAL: dict[str, tuple[str, ...]] = {
     "FIELD_ROOM_STATIC": (
         "t", "protocolVersion", "roomSeed", "units", "origin", "cellSize",
         "walls", "blocksSight", "silhouetteRegistryVersion", "tickRate",
+        "rooms", "colliders", "extraction", "size",
     ),
     "FIELD_STATE": (
         "t", "tick", "serverNow", "phase", "players", "enemies", "items",
@@ -47,8 +48,8 @@ CANONICAL: dict[str, tuple[str, ...]] = {
     ),
     "FIELD_SETTLEMENT_RECOVERED": ("itemId", "value"),
     "FIELD_SETTLEMENT_PENALTY": ("reason", "value"),
-    "INTENT_KINDS": ("recover", "extract", "transfer", "toggleLight", "gesture", "drop"),
-    "NOISE_KINDS": ("step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue"),
+    "INTENT_KINDS": ("recover", "extract", "transfer", "toggleLight", "gesture", "drop", "speak"),
+    "NOISE_KINDS": ("step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue", "voice"),
     "LIGHT_KINDS": ("flashlight", "fluorescent", "emergency"),
 }
 

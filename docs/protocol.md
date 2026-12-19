@@ -14,7 +14,7 @@
 - 传输层：Godot 高层多人 API。PC 端用 `ENetMultiplayerPeer`（UDP），单 UDP 端口（起点 8910，可配置）；同一进程内用逻辑房间承载多个 1–4 人小队。**ENet 不支持浏览器**，若 D2 要求 Web 通道则增加 `WebSocketMultiplayerPeer`（4.8 类参考已确认 `create_server` / `create_client`），走 wss + Caddy。
 - 服务端 peer ID 恒为 **1**；客户端 peer ID 由 Godot 分配（随机正整数）。业务身份用服务端签发的 `sessionId`，peer→session 映射只在服务端维护；重连后 peer ID 变化而 `sessionId` 不变。
 - 客户端只发**输入**与**意图**，所有结果由服务端计算后下发。客户端永不发送位置绝对值、伤害、奖励、物品属性。
-- 版本：**协议版本 2**（Sprint2 灰盒增量，见 DECISIONS ADR-003：新增 `drop` 意图、`NOISE_KINDS` 扩为 8 类、结算 `unlocks`、`mission.id/countdown` 语义、对外灯 kind 仅 3 类）。握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
+- 版本：**协议版本 2**（Sprint2 灰盒增量，见 DECISIONS ADR-003：新增 `drop`/`speak` 意图、`NOISE_KINDS` 扩为 9 类（含 voice）、结算 `unlocks`、`roomStatic` 扩展几何字段、`mission.id/countdown` 语义、对外灯 kind 仅 3 类）。握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
 - 安全：ENet 无内建加密；认证令牌不进日志/URL，服务端对每条 C→S 消息用 `multiplayer.get_remote_sender_id()` 复核身份【设计意图：认证钩子时序待 4.8 核实】。
 
 ### 1.1 连接 / 房间 / 会话流程
@@ -80,7 +80,7 @@ RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`�
 ```gdscript
 {
   "t": "roomStatic",
-  "protocolVersion": 1,
+  "protocolVersion": 2,
   "roomSeed": 123456,
   "units": "world_units",
   "origin": Vector2(0, 0),
@@ -88,11 +88,17 @@ RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`�
   "walls": PackedVector2Array([...]),   # 成对 (ax,ay,bx,by)，服务端世界坐标，+X 右/+Y 下
   "blocksSight": true,
   "silhouetteRegistryVersion": 1,
-  "tickRate": 30
+  "tickRate": 30,
+  # —— 协议 v2 扩展（灰盒：客户端建图与寻路所需；只发几何，不发实体）——
+  "rooms": [ {"id":"r0","x":0,"y":0,"w":512,"h":384,"kind":"entry"} ],
+  "colliders": [ {"x":0,"y":0,"w":512,"h":16} ],      # 与视觉遮罩同几何（厚 16）
+  "extraction": {"x": 1024, "y": 640, "w": 128, "h": 128},
+  "size": {"min_x": 0, "min_y": 0, "max_x": 2048, "max_y": 1280}
 }
 ```
 
-- 客户端据此一次性构建 `LightOccluder2D` / `OccluderPolygon2D`，**不逐帧同步多边形**。
+- 客户端据此一次性构建 `LightOccluder2D` / `OccluderPolygon2D`（正式接入 `wall_thickness` 传 16 与 colliders 同厚），**不逐帧同步多边形**。
+- **只发几何**：`roomStatic` 严禁包含物品位置/类型、敌人位置、灯光初始表、异常落点、玩家列表——这些只按其对观察者的 band 经 `state` 下发（防泄露）。
 - 服务端用同一份线段数据做权威视线判定；客户端 occluder 只负责视觉，不承担保密。
 - 空间漂移导致连接关系变化时发 `topologyChanged {t, tick, addWalls, removeWallIds}`，仍是事件驱动。
 
@@ -156,7 +162,7 @@ SilhouetteStub = {
 ```gdscript
 GameEvent =
   | {"t":"noise","id":12,"tick":987,"directionBand":5,"intensity":0.7,
-     "kind":"step|replay|burst|resonance|trip|tide|impact|rescue","distortion":0.6}
+     "kind":"step|replay|burst|resonance|trip|tide|impact|rescue|voice","distortion":0.6}
   | {"t":"anomalyCue","id":13,"tick":987,"itemId":"e_0042",
      "cue":"drift|shadowLag|flicker","intensity":0.4}
   | {"t":"lightChanged","id":14,"tick":987,"lightId":"l_03","on":false,"intensity":0.0}
@@ -185,6 +191,7 @@ Intent =
   | {"t":"intent","id":34,"kind":"toggleLight","lightId":"l_03","seq":91}
   | {"t":"intent","id":35,"kind":"gesture","gesture":"gesture_look","seq":92}
   | {"t":"intent","id":36,"kind":"drop","itemId":"e_0042","seq":93}    # 放到脚下（15 tick 冷却）
+  | {"t":"intent","id":37,"kind":"speak","seq":94}                    # 预设喊话，产生 voice 0.5（灰盒）
 
 IntentAck =
   | {"t":"ack","id":31,"ok":true,"tick":987}
@@ -299,3 +306,5 @@ SettlementSummary = {
 | K10 | Web 通道（`WebSocketMultiplayerPeer`）的实际吞吐与延迟 | D2 未拍板，未做 PoC | 若 D2 要求 Web 再做专项 PoC |
 
 > 上述 K 项在核实前一律按设计意图处理；任何实现不得声称"已验证"。核实记录留档于 `docs/engine-reference/godot/README.md`（K1/K2 已实测，见其 §4）。
+>
+> **gdUnit4 兼容性实测（2026-12-19，S2-HARDEN）**：`addons/gdUnit4` vendored 上游 master（v7.0.0）↔ Godot 4.8.stable，`tests/unit` 3 套件 **16/16 PASS**（`bash tests/integration/run_gdunit4.sh`；v6.2.x 仅到 4.7.1，故取 master）。本机 git-bash 直启 console exe 偶发 rc=127 时，用 `GODOT_BIN=<shim>` 覆盖。

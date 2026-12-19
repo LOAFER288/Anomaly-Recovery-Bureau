@@ -1,48 +1,134 @@
 # 异常回收局（Anomaly Recovery Bureau）
 
-2D 俯视角 · 多人合作（1–4 人）· PvE · 搜打撤 · 恐怖探索
+2D 俯视角 · 多人合作（1–4 人）· PvE · 搜打撤 · 恐怖探索 · Godot 4.8 原生
 
-> 项目状态：**立项阶段**，方案待产品负责人总体确认。当前产出为设计/技术/美术文档，尚无运行中的游戏。
-> 首次交付物：[《项目立项与开发方案》](docs/PROJECT-CHARTER.md)
+> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。
+> 尚未验证：真实玩家试玩（Go/No-Go）、精细美术/音频、4 人长时稳定性、公开服务器部署。
+> 立项方案：[《项目立项与开发方案》](docs/PROJECT-CHARTER.md) ｜ 灰盒唯一执行口径：[docs/gdd/graybox-mvp-spec.md](docs/gdd/graybox-mvp-spec.md)
 
-## 项目简介
+## 现在能玩到什么（灰盒）
 
-玩家是异常现象调查机构的成员，进入废弃研究所、地下设施、医院、工厂等异常区域，靠观察、实验与团队沟通理解异常规则，在光、声、电、敌意互相耦合的连锁危机中权衡贪婪与撤离，活着带回有研究价值的异常物品。
-
-核心体验：未知、紧张、贪婪、合作、混乱、风险与收益。核心设计原则见 [AGENTS.md](AGENTS.md) §5。
+- **一局**：`prepare 10s → active`；`t=300s` 撤离窗口开启、`t=540s` 关闭（未撤离失败）。**登载协议**：窗口开启 + 所有在线玩家都在撤离区内 + ≥1 人站立 → 全员同 tick 撤离。
+- **地图**：6–10 个房间（entry/hall/lab/archive/storage/exit 六类房型）按 `roomSeed` 确定性随机拼接，走廊连通，房间灯状态随机。
+- **异常**：4 个异常物品——回声罐（录音回放诱敌）、噤声偶（静音罩+延迟爆音）、镜苔（被照投射假光源诱敌）、浮石（负重减半+提速+共振噪声）；2 个环境异常——连锁停电（窗口开启首跳闸，沿房间图 12s/房蔓延）、回声潮（噪声累积 N≥100 触发 30s 重播）。
+- **敌意实体「听伥」**：1 只；听觉/视觉/诱饵优先级驱动 `idle→patrol→investigate→chase→search`；2 击倒地；队友 2m 内持续 3s 救起。
+- **有限信息**：L0/L1/L2 三档是**服务端数据授权**（L0 实体根本不下发）；手电 4 档耗电；负重移速公式；3 槽 10kg。
+- **结算**：带出异常价值 + 任务奖励（`m_recover2:<targetCategory>`，带出 ≥2 件且含目标类别）+ 一次性解锁 `battery_pack`；幂等键 `(sessionId, extractionId)` 写入 SQLite 旁路。
+- **断线重连**：30s 宽限 + `rejoinToken`（测试用 `--rejoin-grace` 可调）。
 
 ## 快速导航
 
 | 想了解 | 看这里 |
 |---|---|
+| 灰盒单局规则与数值（唯一执行口径） | [docs/gdd/graybox-mvp-spec.md](docs/gdd/graybox-mvp-spec.md) |
 | 项目整体方案与执行计划 | [docs/PROJECT-CHARTER.md](docs/PROJECT-CHARTER.md) |
-| 游戏概念、卖点、支柱、MDA、范围分层 | [docs/concept.md](docs/concept.md) |
+| 游戏概念、卖点、支柱、MDA | [docs/concept.md](docs/concept.md) |
 | 核心玩法、异常系统、多人合作、MVP 验收 | [docs/gdd/core-systems.md](docs/gdd/core-systems.md) |
-| 技术选型与理由、替代方案 | [docs/architecture/tech-selection.md](docs/architecture/tech-selection.md) |
-| 软件架构初步设计 | [docs/architecture/overview.md](docs/architecture/overview.md) |
-| 多人通信协议 | [docs/protocol.md](docs/protocol.md) |
-| 技术风险登记册 | [docs/architecture/risks.md](docs/architecture/risks.md) |
+| 技术选型与架构 | [docs/architecture/tech-selection.md](docs/architecture/tech-selection.md) · [overview.md](docs/architecture/overview.md) |
+| 多人通信协议（v2） | [docs/protocol.md](docs/protocol.md) |
 | 美术与视觉方向 | [docs/art/visual-direction.md](docs/art/visual-direction.md) |
-| 开发路线与阶段验收 | [docs/ROADMAP.md](docs/ROADMAP.md) |
-| 重要决策记录 | [docs/DECISIONS.md](docs/DECISIONS.md) |
-| 测试方法与验收标准 | [docs/TESTING.md](docs/TESTING.md) |
-| 当前任务与完成情况 | [docs/TASKS.md](docs/TASKS.md) |
+| 开发路线 / 决策记录 / 测试方法 / 任务 | [ROADMAP](docs/ROADMAP.md) · [DECISIONS](docs/DECISIONS.md) · [TESTING](docs/TESTING.md) · [TASKS](docs/TASKS.md) |
 | 智能体协作规范 | [AGENTS.md](AGENTS.md) |
 
-## 技术栈（D1 已拍板：B 方案 Godot 4.8 原生）
+## 环境要求
 
-Godot 4.8 原生客户端 + dedicated server 权威服务端 · Godot 内置 ENet 网络层（可见性裁剪自建）· 语言与持久化方案详见 `docs/architecture/tech-selection.md`（正按 B 路线重写）。原 A 方案（TS + Phaser 4 + Colyseus）转为备选，保留于 Git 历史。全开源自托管，不依赖付费服务。
+- **Godot 4.8 stable**（本机安装于 winget 包目录，`godot --version` 应输出 `4.8.stable.official`；若 shell PATH 未刷新，用 console exe 绝对路径或设置 `GODOT_BIN`）
+- **Python 3.13**（结算旁路 `tools/persistence/settle.py` 用标准库 sqlite3，无第三方依赖）
+- 可选：桌面显示环境（窗口客户端与光照/视觉测试需要；headless 服务端与机器人不需要）
 
-## 环境要求与运行方法
+> 本机实测 Godot 路径：`C:/Users/12491/AppData/Local/Microsoft/WinGet/Packages/GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe/Godot_v4.8-stable_win64_console.exe`（下文以 `godot` 代称）。
 
-> 尚未到可运行阶段。第③阶段技术搭建完成后，本节将补充：Node.js 版本、安装命令、本地开发与联机启动步骤、测试命令。
+## 运行方法（本地联机灰盒）
 
-当前环境实测可用：git 2.55.0 · Node.js 22.23.4 · npm 10.9.9 · Python 3.13.14。
+默认时间线是 300s 开窗 / 540s 关窗。想快速体验可加测试覆盖参数（服务端日志会打印 `TEST_OVERRIDE`）。
+
+```bash
+# 终端 1：服务端（权威模拟 30Hz；默认端口 8920，默认 seed=1）
+godot --headless --path . -s res://game/server/raid_room_server.gd -- --port=8920 --seed=7
+#   快速体验可加： --window-open=30 --window-close=180 --enemy-count=1
+#   其他调试参数：--rejoin-grace=30 --force-blackout=<roomIndex> --battery-init=150 --tick-limit=0 --db=<sqlite 路径>
+
+# 终端 2..5：窗口客户端（每个玩家一个，最多 4 人）
+godot --path . res://game/client/game_client.tscn -- --host=127.0.0.1 --port=8920 --nickname=me
+
+# 可选：headless 机器人（不占窗口，走真实 ENet 协议；role=A|B）
+godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role=A --nickname=botA
+```
+
+### 键位（窗口客户端）
+
+| 键 | 作用 |
+|---|---|
+| `W A S D` / 方向键 | 移动 |
+| 鼠标 | 瞄准（手电朝向） |
+| `E` | 回收最近可见的异常物品（`recover` 意图） |
+| `Q` | 放下最后携带的物品（`drop`） |
+| `F` | 手电开/关（耗电 0.4/s，4 档射程；电量客户端本地推算） |
+| `1`–`6` | 预设手势：停 / 跟我走 / 危险 / 我没事 / 需救援 / 照这边（`gesture`） |
+| `T` | 预设喊话（`speak`，产生 voice 信号） |
+| 走进撤离区 | 窗口开启时自动请求撤离（`extract`，≤2Hz；服务端按登载协议裁决） |
+| `Enter` / `Esc` | 结算面板出现后退出客户端 |
+
+HUD（最小）：相位/任务/倒计时、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、倒地救援提示、结算面板。无小地图。
+
+## 测试与证据
+
+```bash
+# 总回归（10 步，≈4 分钟；不含需显示环境的窗口类）
+bash tests/integration/run_all.sh            # --skip-e2e ≈97s
+# gdUnit4 单元测试（tests/unit 3 套件 16 条）
+bash tests/integration/run_gdunit4.sh
+# 窗口类（需桌面显示环境）
+bash tests/view_poc/run_view_poc.sh all                     # 视觉/光照模块 53 条断言 + 截图
+bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 窗口客户端截图冒烟
+```
+
+| 测试脚本 | 覆盖 | 规模 |
+|---|---|---|
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→net→intent_settle→silhouette→visibility→raid_sim→e2e→reconnect | 246s 全绿 |
+| `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI/任务/结算数值 | 127 断言 |
+| `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
+| `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
+| `run_silhouette_poc.sh` | 剪影姿态/手势/徽记 + `[WINDOW]` 滑窗 13 条 | 双客户端 |
+| `run_gdunit4.sh` | RNG / step 确定性 / visibility 纯函数单测 | 16/16 |
+| `run_view_poc.sh all` + `run_graybox_client_smoke.sh` | 光照三档量化/假光源/可访问性/客户端截图 | 53 断言 + 截图 |
+
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、e2e、reconnect 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI。
+
+## 技术栈（D1=B：Godot 4.8 原生）
+
+- 客户端：Godot 4.8 `gl_compatibility`，GDScript 强类型；渲染 `game/client/view/`（`ArbLightingLayer` SubViewport 半分辨率遮罩 + 全屏 shader 三档量化 + `LightOccluder2D`；`ArbGrayboxDraw` 灰盒绘制）；HUD `game_hud.gd`。
+- 服务端：`game/server/raid_room_server.gd`（dedicated/headless，30Hz `_physics_process` 固定步长），权威核心 `game/shared/raid_sim.gd`；网络层 Godot 内置 ENet（`SceneMultiplayer.send_bytes` 逐客户端 payload，ADR-001）。
+- 共享层：`game/shared/` 纯 GDScript（deterministic RNG、`mapgen`、`step`、`visibility`、`signal_bus`、`anomaly_engine`、`env_anomalies`、`enemy_ai`、`mission_flow`、`balance` 常量表），客户端与服务端共用。
+- 持久化：`tools/persistence/settle.py`（Python 标准库 sqlite3，WAL + `UNIQUE(session_id, extraction_id)` + `BEGIN IMMEDIATE`）。
+- 测试：`tests/integration/*.sh`（PoC/集成）+ `addons/gdUnit4`（vendored v7.0.0/master，CLI 模式）+ `tools/ci/schema_validate.py`（协议契约 69 项）。
+
+## 目录结构
+
+```
+game/           # Godot 工程（project.godot 的 main_scene = game/client/game_client.tscn）
+  shared/       # 纯规则核心（确定性；客户端/服务端共用）
+  server/       # 正式服务端 raid_room_server.gd + Sprint1 PoC 服务端
+  client/       # game_client.tscn / game_hud.gd / game_bot.gd / view/（光照+灰盒绘制）
+  audio/        # 占位（音频线未接入）
+tests/          # unit/（gdUnit4）、integration/（PoC 与 e2e 脚本）、view_poc/、lighting_poc/
+tools/          # ci/schema_validate.py、persistence/settle.py
+addons/gdUnit4/ # vendored 测试框架（v7.0.0/master，CLI 用）
+docs/           # 立项、GDD、架构、协议、美术、路线、决策、任务、测试
+```
+
+## 已知限制与未验证（如实）
+
+- **真实玩家试玩未做**（阶段④ Go/No-Go 的核心问题）：`docs/gdd/graybox-mvp-spec.md` §8 的 10 人试玩脚本待执行。
+- 灰盒简化：无门/无 toggleLight/无普通物资/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议（Δ1–Δ22 见 spec §10.2）。
+- 正式客户端**未接入 `prediction.gd`**（本地跟权威 30Hz + 相机平滑，远端 100ms 插值）；Sprint3 需先给 prediction 加 colliders 注入。
+- 解锁/`battery_pack` 跨局账号持久化未接存储（仅结算回传 + 进程内）；`settle.py` 同步调用仍在 tick 内。
+- 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测；CO-OP 真人键鼠手感未验证。
+- Web 分发（D2'）未定：ENet 走 UDP，浏览器不可直连；公开试玩前需拍板。
 
 ## 版本控制
 
-- 远端：`https://github.com/LOAFER288/Anomaly-Recovery-Bureau`（origin 已关联）
-- 分支：`master`
+- 远端：`https://github.com/LOAFER288/Anomaly-Recovery-Bureau`（origin 已关联），分支 `master`
 - 提交规范：说明动机而非仅描述改动；每个 Story 附测试证据路径。
 
 ## 开发原则

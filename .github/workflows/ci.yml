@@ -27,16 +27,18 @@ jobs:
           GODOT_URL: ${{ vars.GODOT_4_8_URL }}
         run: |
           if [ -z "$GODOT_URL" ]; then
-            echo "::warning::Godot 4.8 语法门与 gdUnit4 单测未运行：未配置仓库变量 GODOT_4_8_URL"
+            echo "::warning::Godot 4.8 语法门 / gdUnit4 单测 / 灰盒 e2e 未运行：未配置仓库变量 GODOT_4_8_URL"
           else
             echo "Godot 4.8 二进制来源已配置"
           fi
 
   godot-checks:
-    name: Godot 4.8 语法门 + gdUnit4 单测
+    name: Godot 4.8 语法门 + gdUnit4 单测 + 灰盒 e2e
     needs: [schema-contract, godot-prerequisite]
     if: ${{ vars.GODOT_4_8_URL != '' }}
     runs-on: ubuntu-latest
+    env:
+      GODOT_BIN: /tmp/godot/Godot_v4.8-stable_linux.x86_64
     steps:
       - uses: actions/checkout@v4
       - name: 下载 Godot 4.8 stable
@@ -47,7 +49,7 @@ jobs:
           unzip -q /tmp/godot.zip -d /tmp/godot
           chmod +x /tmp/godot/Godot_v4.8-stable_linux.x86_64
           /tmp/godot/Godot_v4.8-stable_linux.x86_64 --version
-      # 本机实测：首次运行必须先做 editor 导入以注册 class_name，
+      # 本机实测：首次运行必须先做 editor 导入以注册 class_name（含 addons/gdUnit4 的 GdUnitTestSuite），
       # 否则 rng.gd 的 fork() 自引用会报 "Identifier not found: ArbRng"。
       - name: 工程导入与 class_name 注册
         run: /tmp/godot/Godot_v4.8-stable_linux.x86_64 --headless --path . --editor --quit
@@ -59,17 +61,33 @@ jobs:
             echo "check-only res://$f"
             /tmp/godot/Godot_v4.8-stable_linux.x86_64 --headless --path . --script "res://$f" --check-only
           done
-      - name: gdUnit4 v6.2.3 单元测试
-        # 前置条件：addons/gdunit4/ 必须 vendored 到仓库（本机网络不可用，本 Sprint 未能安装）。
-        # 版本风险：官方 README 兼容性表显示 v6.2.x 支持到 Godot 4.7.1，4.8 由 master(v7.0.0) 支持；
-        #   钉 v6.2.3 与 4.8 stable 的组合需团队拍板/实测，勿在未验证前宣称通过。
-        # TODO(engineering-lead, K4)：addon 版本与 CLI 参数待实跑校准。
+      - name: gdUnit4 单元测试（addons/gdUnit4 v7.0.0/master，已 vendor）
+        # addons/gdUnit4 已 vendored 进仓库（master @ 0cd4eb7，plugin.cfg version 7.0.0；取自上游 master，
+        #   上游 README 兼容表：master(v7.0.0) ↔ Godot v4.7/4.7.1/4.8.dev7；本机 Godot 4.8.stable 实测见
+        #   docs/engine-reference/godot/README.md §11）。
+        # 只用 CLI 跑 tests/unit（不启用 EditorPlugin）；报告写 /tmp 不污染工作区。
         run: |
           set -e
-          test -f addons/gdunit4/bin/GdUnitCmdTool.gd || {
-            echo "前置条件缺失：addons/gdunit4/ 未安装，gdUnit4 单测未运行（不计为通过）"
-            exit 1
-          }
+          test -f addons/gdUnit4/bin/GdUnitCmdTool.gd || { echo "前置条件缺失：addons/gdUnit4/ 未 vendor"; exit 1; }
           /tmp/godot/Godot_v4.8-stable_linux.x86_64 --headless --path . \
-            -s -d res://addons/gdUnit4/bin/GdUnitCmdTool.gd \
-            -a res://tests/unit --ignoreHeadlessMode
+            -s res://addons/gdUnit4/bin/GdUnitCmdTool.gd \
+            -a res://tests/unit -c -rd /tmp/gdunit_reports
+      - name: 回归：共享模拟层 raid_sim PoC（127 条 + schema 69 项）
+        # 注：run_raid_sim_poc.sh 默认会嵌套再跑 anomaly/prediction/intent/silhouette/visibility；
+        #   CI 这里用 SKIP_REGRESSION=1 只跑本体 + schema（速度快）；本地可用 `bash tests/integration/run_all.sh` 全量。
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" SKIP_REGRESSION=1 bash tests/integration/run_raid_sim_poc.sh
+      - name: 回归：灰盒端到端（real ENet：1 server + 2 headless bot，99 条断言）
+        # 实测耗时约 2.5 分钟（seed=7 真实寻路，tick 预算与墙钟无关）。
+        # TEST OVERRIDE：window-open=8 / window-close=180 / tick-limit=6000 / enemy-count=0（见脚本头注释）。
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_graybox_e2e.sh
+      - name: 回归：断线宽限 / 重连（17 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_reconnect_poc.sh
+      # 不跑（需桌面显示环境，GitHub hosted runner 无显示；本机实测结果见 docs/engine-reference/godot/README.md §10/§11）：
+      #   - tests/view_poc/run_view_poc.sh （diag 窗口渲染 53 条）
+      #   - tests/integration/run_graybox_client_smoke.sh （窗口截图）

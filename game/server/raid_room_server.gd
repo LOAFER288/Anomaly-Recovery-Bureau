@@ -1,0 +1,838 @@
+# raid_room_server.gd
+# 职责：Sprint2 正式灰盒房间服务端（T6-S2-RACE）：ENet 4 人房 + 30Hz 权威 tick + ArbRaidSim 编排 +
+#   意图校验（recover/drop/speak/extract/gesture）+ 剪影层（silhouette.gd：姿态权威/手势冷却）+ 逐客户端 payload
+#   （send_bytes 定向 JSON，band 由 sim 计算）+ 结算（SettlementSummary→tools/persistence/settle.py 幂等落账）
+#   + 断线宽限/重连令牌（--rejoin-grace）。
+# 依赖：game/shared/**（protocol/world_state/rng/balance/mapgen/raid_sim/anomaly...）、game/server/silhouette.gd、
+#   tools/persistence/settle.py（OS.execute --json-file）。
+# 运行：godot --headless --path . -s res://game/server/raid_room_server.gd -- --port=8920 --seed=7 [--tick-limit=1800]
+#   [--window-open=8 --window-close=45] [--rejoin-grace=30] [--force-blackout=<roomIndex>] [--battery-init=<n>]
+#   [--db=<sqlite>] [--settle-script=<py>]
+# 消息：hello{t,protocolVersion,nickname?,rejoinToken?} → welcome → roomStatic（仅几何）→ state{t,tick,phase,ackSeq,...}
+#   input{t,seq,tick,moveX,moveY,aimX,aimY,flags}；intent{t,id,kind,seq,...} → ack{t,id,ok,reason,tick,extractionId?}
+#   事件：recovered / extracted / settled / notice；noise 在 state.noises（仅声学属性）。
+# 说明：roomStatic 扩展 rooms/colliders/extraction/size（协议字段同步，PROTOCOL_VERSION=2 未变）；
+#   intents.gd 旧 PoC 保留不动；本文件自含意图校验（沿用原因码风格 outOfRange/cooldown/notOwner/invalidState/rateLimited）。
+#   settle.py 同步子进程调用仍在 tick 内（灰盒可接受；正式版移后台/线程见 TODO）。
+# TODO(engineering-lead, S3)：跨局昵称解锁持久化（battery_pack 初始电量 150）目前只做进程内单局返回，未接账号存储。
+
+extends SceneTree
+
+const Protocol = preload("res://game/shared/protocol.gd")
+const WorldState = preload("res://game/shared/world_state.gd")
+const Rng = preload("res://game/shared/rng.gd")
+const BAL = preload("res://game/shared/balance.gd")
+const MapGen = preload("res://game/shared/mapgen.gd")
+const Sim = preload("res://game/shared/raid_sim.gd")
+const SilCore = preload("res://game/server/silhouette.gd")
+
+const FIXED_DT: float = 1.0 / 30.0
+const MAX_CLIENTS: int = 4
+const INPUT_BUFFER_MAX: int = 64
+
+var port: int = 8920
+var seed_v: int = 1
+var tick_limit: int = 0
+var window_open_s: float = -1.0
+var window_close_s: float = -1.0
+var rejoin_grace_s: float = 30.0
+var force_blackout_room: String = ""
+var battery_init_opt: float = -1.0
+var db_path: String = ""
+var settle_script_path: String = ""
+var enemy_count_opt: int = -1
+
+var sim
+var sil
+var tick: int = 0
+var _finished: bool = false
+var _delta_logged: bool = false
+var _force_done: bool = false
+var _raid_end_handled: bool = false
+var _settled_hold: int = 0
+var _settle_call_count: int = 0
+var _battery_init: float = BAL.FLASHLIGHT_BATTERY_INIT
+
+var peer_to_session: Dictionary = {}
+var session_to_peer: Dictionary = {}
+var session_order: Array = []
+var session_info: Dictionary = {}     # sid -> {token, nickname, mark, joined_tick}
+var grace: Dictionary = {}           # sid -> {snap, token, nickname, deadline_tick}
+var token_to_session: Dictionary = {}
+var input_buffers: Dictionary = {}
+var last_input: Dictionary = {}
+var last_seq: Dictionary = {}
+var last_processed_seq: Dictionary = {}
+var pending_intents: Array = []
+var processed_acks: Dictionary = {}
+var intent_seq_seen: Dictionary = {}
+var intents_this_tick: Dictionary = {}
+var cooldown_until: Dictionary = {}
+var settled_sessions: Dictionary = {}
+var nickname_unlocks: Dictionary = {}
+
+var _rng_net
+var _session_seq: int = 0
+
+
+func _initialize() -> void:
+	for arg in OS.get_cmdline_user_args():
+		var text: String = str(arg)
+		if text.begins_with("--port="):
+			port = int(text.substr(7))
+		elif text.begins_with("--seed="):
+			seed_v = int(text.substr(7))
+		elif text.begins_with("--tick-limit="):
+			tick_limit = int(text.substr(13))
+		elif text.begins_with("--window-open="):
+			window_open_s = float(text.substr(14))
+		elif text.begins_with("--window-close="):
+			window_close_s = float(text.substr(15))
+		elif text.begins_with("--rejoin-grace="):
+			rejoin_grace_s = float(text.substr(15))
+		elif text.begins_with("--force-blackout="):
+			force_blackout_room = text.substr(17)
+		elif text.begins_with("--battery-init="):
+			battery_init_opt = float(text.substr(15))
+		elif text.begins_with("--db="):
+			db_path = text.substr(5)
+		elif text.begins_with("--settle-script="):
+			settle_script_path = text.substr(16)
+		elif text.begins_with("--enemy-count="):
+			enemy_count_opt = int(text.substr(14))
+	if db_path == "":
+		db_path = OS.get_temp_dir().path_join("arb_raid_room/settle.sqlite3")
+	if settle_script_path == "":
+		settle_script_path = ProjectSettings.globalize_path("res://tools/persistence/settle.py")
+	if battery_init_opt > 0.0:
+		_battery_init = battery_init_opt
+
+	var opts: Dictionary = {"battery_init": _battery_init}
+	if window_open_s >= 0.0:
+		opts["window_open_s"] = window_open_s
+	if window_close_s >= 0.0:
+		opts["window_close_s"] = window_close_s
+	if enemy_count_opt >= 0:
+		opts["enemy_count"] = enemy_count_opt
+	sim = Sim.new(seed_v, opts)
+	sil = SilCore.new()
+	_rng_net = Rng.new(seed_v * 7919 + 17)
+
+	var peer := ENetMultiplayerPeer.new()
+	var err: int = peer.create_server(port, MAX_CLIENTS)
+	if err != OK:
+		print("[SERVER] FATAL create_server err=", err)
+		quit(1)
+		return
+	var api: SceneMultiplayer = get_multiplayer() as SceneMultiplayer
+	api.multiplayer_peer = peer
+	api.peer_connected.connect(_on_peer_connected)
+	api.peer_disconnected.connect(_on_peer_disconnected)
+	api.peer_packet.connect(_on_peer_packet)
+	print("[SERVER] READY port=", port, " seed=", seed_v, " protocolVersion=", Protocol.PROTOCOL_VERSION,
+		" tickRate=", Protocol.TICK_RATE, " db=", db_path,
+		" tickLimit=", tick_limit, " rejoinGrace=", rejoin_grace_s,
+		" windowOpen=", (window_open_s if window_open_s >= 0.0 else BAL.EXTRACTION_OPEN_S),
+		" windowClose=", (window_close_s if window_close_s >= 0.0 else BAL.EXTRACTION_OPEN_S + BAL.EXTRACTION_WINDOW_S))
+	if window_open_s >= 0.0 or window_close_s >= 0.0:
+		print("[SERVER] TEST_OVERRIDE window_open=", sim.mission.open_at, " window_close=", sim.mission.close_at)
+	if battery_init_opt > 0.0:
+		print("[SERVER] TEST_OVERRIDE battery_init=", _battery_init)
+	if force_blackout_room != "":
+		print("[SERVER] TEST_OVERRIDE force_blackout room=r", force_blackout_room)
+	if enemy_count_opt >= 0:
+		print("[SERVER] TEST_OVERRIDE enemy_count=", enemy_count_opt, " (default ", BAL.ENEMY_COUNT, ")")
+
+
+# =========================================================================
+# 网络入口
+# =========================================================================
+
+func _on_peer_connected(peer_id: int) -> void:
+	print("[SERVER] PEER_CONNECTED peer=", peer_id)
+
+
+func _on_peer_disconnected(peer_id: int) -> void:
+	var sid: String = str(peer_to_session.get(peer_id, ""))
+	print("[SERVER] PEER_DISCONNECTED peer=", peer_id, " session=", sid)
+	if sid == "":
+		return
+	peer_to_session.erase(peer_id)
+	session_to_peer.erase(sid)
+	session_order.erase(sid)
+	input_buffers.erase(sid)
+	last_input.erase(sid)
+	last_seq.erase(sid)
+	last_processed_seq.erase(sid)
+	if not session_info.has(sid):
+		return
+	if rejoin_grace_s > 0.0 and (sim.phase == "prepare" or sim.phase == "active") and sim.world["players"].has(sid):
+		var snap: Dictionary = sim.export_player(sid)
+		if not snap.is_empty():
+			var token: String = str(session_info[sid].get("token", ""))
+			var deadline: int = tick + int(round(rejoin_grace_s * Protocol.TICK_RATE))
+			grace[sid] = {
+				"snap": snap, "token": token,
+				"nickname": str(session_info[sid].get("nickname", "")),
+				"deadline_tick": deadline,
+			}
+			if token != "":
+				token_to_session[token] = sid
+			print("[SERVER] REJOIN_GRACE_OPEN session=", sid, " tick=", tick, " deadline_tick=", deadline)
+			_broadcast({"t": Protocol.MSG_NOTICE, "tick": tick, "level": "info", "text": "rejoin_grace", "sessionId": sid})
+			return
+	# 宽限不可用：直接摘除并掉落
+	if sim.world["players"].has(sid):
+		sim.remove_player(sid)
+	var token2: String = str(session_info[sid].get("token", ""))
+	if token2 != "" and str(token_to_session.get(token2, "")) == sid:
+		token_to_session.erase(token2)
+	session_info.erase(sid)
+	settled_sessions.erase(sid)
+
+
+func _on_peer_packet(peer_id: int, bytes: PackedByteArray) -> void:
+	var parsed: Variant = JSON.parse_string(bytes.get_string_from_utf8())
+	if not (parsed is Dictionary):
+		print("[SERVER] AUDIT malformed peer=", peer_id)
+		return
+	var data: Dictionary = parsed
+	var t: String = str(data.get("t", ""))
+	if t == "hello":
+		_handle_hello(peer_id, data)
+		return
+	var sid: String = str(peer_to_session.get(peer_id, ""))
+	if sid == "":
+		print("[SERVER] AUDIT unknownPeer peer=", peer_id, " t=", t)
+		return
+	if t == Protocol.MSG_INPUT:
+		_handle_input(peer_id, sid, data)
+	elif t == Protocol.MSG_INTENT:
+		pending_intents.append({"session": sid, "data": data})
+	else:
+		print("[SERVER] AUDIT wrongType peer=", peer_id, " session=", sid, " t=", t)
+
+
+func _handle_hello(peer_id: int, data: Dictionary) -> void:
+	if peer_to_session.has(peer_id):
+		print("[SERVER] AUDIT duplicateHello peer=", peer_id)
+		return
+	var pv: int = int(data.get("protocolVersion", -1))
+	if pv != Protocol.PROTOCOL_VERSION:
+		print("[SERVER] HELLO_REJECT peer=", peer_id, " protocolVersion=", pv)
+		_send_json(peer_id, {"t": Protocol.MSG_NOTICE, "level": "danger", "text": "protocolVersion mismatch"})
+		return
+	var nickname: String = str(data.get("nickname", "guest")).substr(0, 24)
+	var token: String = str(data.get("rejoinToken", ""))
+	var sid: String = ""
+	var restored: bool = false
+	if token != "" and token_to_session.has(token):
+		var tsid: String = str(token_to_session[token])
+		if grace.has(tsid) and tick < int(grace[tsid].get("deadline_tick", -1)):
+			var rec: Dictionary = grace[tsid]
+			if sim.import_player(tsid, rec["snap"]):
+				sid = tsid
+				restored = true
+				grace.erase(tsid)
+				if not nickname.is_empty():
+					session_info[sid]["nickname"] = nickname
+				# 恢复在线标记
+		else:
+			if not grace.has(tsid):
+				# 过期/无效令牌：清理后按新玩家处理
+				token_to_session.erase(token)
+	if not restored:
+		sid = _alloc_session_id()
+		if sid == "":
+			print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=full")
+			_send_json(peer_id, {"t": Protocol.MSG_NOTICE, "level": "warn", "text": "room full"})
+			return
+		var add: Dictionary = sim.add_player(sid)
+		if not bool(add.get("ok", false)):
+			print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=", str(add.get("reason", "")))
+			return
+		token = _make_token()
+		token_to_session[token] = sid
+		session_info[sid] = {"token": token, "nickname": nickname, "mark": int(add.get("identityMark", 0)), "joined_tick": tick}
+		sil.add_session(sid)
+		settled_sessions.erase(sid)
+	if not session_info.has(sid):
+		# 理论上不会发生；防御
+		return
+	session_info[sid]["connected"] = true
+	peer_to_session[peer_id] = sid
+	session_to_peer[sid] = peer_id
+	if not (sid in session_order):
+		session_order.append(sid)
+	session_order.sort()
+	cooldown_until.erase(sid + ":recover")
+	cooldown_until.erase(sid + ":drop")
+	cooldown_until.erase(sid + ":extract")
+	var p: Dictionary = sim.world["players"].get(sid, {})
+	var mark: int = int(session_info[sid].get("mark", 0))
+	if mark <= 0:
+		mark = int(sim.player_identity.get(sid, 0))
+	var sx: float = float(p.get("x", 0.0))
+	var sy: float = float(p.get("y", 0.0))
+	session_info[sid]["mark"] = mark
+	_send_json(peer_id, {
+		"t": "welcome", "sessionId": sid, "identityMark": mark,
+		"protocolVersion": Protocol.PROTOCOL_VERSION, "tickRate": Protocol.TICK_RATE,
+		"roomSeed": sim.room_seed, "spawnX": sx, "spawnY": sy,
+		"rejoinToken": str(session_info[sid].get("token", token)),
+		"rejoined": restored, "phase": sim.phase,
+		"batteryInit": float(sim.player_battery.get(sid, _battery_init)),
+	}, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+	_send_json(peer_id, _room_static_payload(), MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+	if restored:
+		print("[SERVER] REJOIN_OK session=", sid, " peer=", peer_id, " tick=", tick, " carrying=", str(p.get("carrying", [])))
+	else:
+		print("[SERVER] JOIN session=", sid, " peer=", peer_id, " nickname=", nickname, " mark=", mark,
+			" spawn=(%.1f,%.1f)" % [sx, sy], " tick=", tick)
+	# 重连/首包要求：roomStatic 之后立刻发当前 band 全量 payload
+	_send_state_to(sid)
+
+
+func _handle_input(peer_id: int, sid: String, data: Dictionary) -> void:
+	var seq: int = int(data.get("seq", -1))
+	if seq < 0:
+		print("[SERVER] AUDIT badInputSeq peer=", peer_id, " session=", sid)
+		return
+	if seq <= int(last_seq.get(sid, -1)):
+		print("[SERVER] AUDIT duplicateSeq peer=", peer_id, " session=", sid, " seq=", seq)
+		return
+	last_seq[sid] = seq
+	var raw_mx: float = float(data.get("moveX", 0.0))
+	var raw_my: float = float(data.get("moveY", 0.0))
+	var raw_ax: float = float(data.get("aimX", 0.0))
+	var raw_ay: float = float(data.get("aimY", 0.0))
+	var clamped: bool = absf(raw_mx) > 1.0 or absf(raw_my) > 1.0 or absf(raw_ax) > 1.0 or absf(raw_ay) > 1.0
+	var input: Dictionary = Protocol.make_input(
+		seq, int(data.get("tick", 0)), raw_mx, raw_my, raw_ax, raw_ay, int(data.get("flags", 0))
+	)
+	var buf: Array = input_buffers.get(sid, [])
+	if buf.size() >= INPUT_BUFFER_MAX:
+		buf.pop_front()
+		print("[SERVER] AUDIT bufferOverflow session=", sid)
+	buf.append(input)
+	input_buffers[sid] = buf
+	if clamped:
+		print("[SERVER] AUDIT clamp peer=", peer_id, " session=", sid,
+			" raw=(%.1f,%.1f) -> (%.1f,%.1f)" % [raw_mx, raw_my, float(input["moveX"]), float(input["moveY"])])
+
+
+# =========================================================================
+# 主循环
+# =========================================================================
+
+func _physics_process(delta: float) -> bool:
+	if not _delta_logged:
+		_delta_logged = true
+		print("[SERVER] PHYSICS delta=%.5f expected=%.5f" % [delta, FIXED_DT])
+	if _finished:
+		return false
+	tick += 1
+	if tick % 15 == 0:
+		pass  # 保留节流日志位；关键事件单独打印
+
+	_expire_grace()
+
+	# 1) 每会话消费一条输入（无输入时保持上次 flags/aim，仅清零移动）
+	var inputs: Dictionary = {}
+	for sid_v in session_order:
+		var sid: String = str(sid_v)
+		if not sim.world["players"].has(sid):
+			continue
+		var inp = _next_input(sid)
+		if inp != null:
+			inputs[sid] = inp
+
+	# 2) --force-blackout 调试触发（active 后一次）
+	if force_blackout_room != "" and not _force_done and sim.phase == "active":
+		_force_done = true
+		var rid: String = "r%d" % int(force_blackout_room)
+		var ok: bool = sim.trigger_blackout(rid)
+		print("[SERVER] TEST_OVERRIDE force_blackout rid=", rid, " ok=", ok)
+
+	# 3) 模拟推进
+	sil.begin_tick(tick)
+	sim.step(tick, inputs, FIXED_DT)
+
+	# 4) 姿态权威同步（sim healthBand → silhouette 姿态；倒地清理手势）
+	for sid_v in session_order:
+		var sid2: String = str(sid_v)
+		if sim.world["players"].has(sid2):
+			var hp: int = int(sim.world["players"][sid2].get("healthBand", 2))
+			sil.set_pose(sid2, "down" if hp <= 0 else "stand")
+		else:
+			sil.set_pose(sid2, "stand")
+
+	# 5) 意图队列（每 tick 消费）
+	intents_this_tick.clear()
+	var queue: Array = pending_intents
+	pending_intents = []
+	for entry in queue:
+		_process_intent(str(entry["session"]), entry["data"])
+
+	# 6) 失败/登载结束的结算收尾（windowExpired/teamWiped/宽限内未回）
+	_handle_raid_end()
+
+	# 7) 逐客户端 state（逐客户端 payload + 信封）
+	for sid_v in session_order:
+		_send_state_to(str(sid_v))
+
+	# 8) 退出条件
+	if sim.phase == "settled":
+		_settled_hold += 1
+		if _settled_hold == 1:
+			print("[SERVER] PHASE_SETTLED tick=", tick, " outcome=", sim.mission.outcome, " complete=", sim.mission.mission_complete)
+		if _settled_hold >= int(round(BAL.SETTLED_HOLD_S * Protocol.TICK_RATE)):
+			_finish("settled_hold")
+			return false
+	if tick_limit > 0 and tick >= tick_limit:
+		_finish("tick_limit")
+		return false
+	return false
+
+
+func _next_input(sid: String):
+	var buf: Array = input_buffers.get(sid, [])
+	if buf.size() > 0:
+		var consumed: Dictionary = buf.pop_front()
+		input_buffers[sid] = buf
+		last_processed_seq[sid] = int(consumed.get("seq", -1))
+		last_input[sid] = consumed.duplicate(true)
+		return consumed
+	var held = last_input.get(sid, null)
+	if held != null:
+		var synthetic: Dictionary = held.duplicate(true)
+		synthetic["moveX"] = 0.0
+		synthetic["moveY"] = 0.0
+		return synthetic
+	return null
+
+
+# =========================================================================
+# 意图处理
+# =========================================================================
+
+func _fail_intent(session: String, intent_id: int, reason: String, kind: String) -> void:
+	var ack: Dictionary = Protocol.make_ack(intent_id, false, tick, reason)
+	_store_ack(session, intent_id, ack)
+	_send_ack(session, ack)
+	print("[SERVER] INTENT session=", session, " id=", intent_id, " kind=", kind,
+		" ok=false reason=", reason, " tick=", tick)
+
+
+func _ok_ack(session: String, intent_id: int, extraction_id: String = "") -> void:
+	var ack: Dictionary = Protocol.make_ack(intent_id, true, tick, "", extraction_id)
+	_store_ack(session, intent_id, ack)
+	_send_ack(session, ack)
+
+
+func _process_intent(session: String, data: Dictionary) -> void:
+	var kind: String = str(data.get("kind", ""))
+	var intent_id: int = int(data.get("id", -1))
+	var seq: int = int(data.get("seq", -1))
+	if intent_id < 0 or seq < 0:
+		return
+	# 幂等：同 session 同 intent id 重放返回缓存 ack（不重复结算/发奖）
+	if processed_acks.get(session, {}).has(intent_id):
+		var cached: Dictionary = processed_acks[session][intent_id]
+		_send_ack(session, cached)
+		print("[SERVER] INTENT_REPLAY session=", session, " id=", intent_id,
+			" ok=", cached.get("ok", false), " extractionId=", str(cached.get("extractionId", "")))
+		return
+	# 剪影层：gesture（自带 seq 去重/每 tick 1 条/姿态/冷却/伪造字段拒绝）
+	if kind == "gesture":
+		var sil_res: Dictionary = sil.process_gesture(data, session, tick)
+		var ack_g: Dictionary = Protocol.make_ack(intent_id, bool(sil_res.get("ok", false)), tick, str(sil_res.get("reason", "")))
+		_store_ack(session, intent_id, ack_g)
+		_send_ack(session, ack_g)
+		print("[SERVER] GESTURE session=", session, " id=", intent_id, " ok=", sil_res.get("ok", false),
+			" reason=", str(sil_res.get("reason", "")), " gesture=", str(sil_res.get("gesture", "")), " tick=", tick)
+		return
+	if not (kind in Protocol.INTENT_KINDS) or kind == "transfer" or kind == "toggleLight":
+		_fail_intent(session, intent_id, "invalidState", kind)
+		return
+	# seq 去重
+	if not intent_seq_seen.has(session):
+		intent_seq_seen[session] = {}
+	if intent_seq_seen[session].has(seq):
+		_fail_intent(session, intent_id, "rateLimited", kind)
+		return
+	intent_seq_seen[session][seq] = true
+	# 每会话每 tick 至多 1 条
+	var count: int = int(intents_this_tick.get(session, 0))
+	if count >= 1:
+		_fail_intent(session, intent_id, "rateLimited", kind)
+		return
+	intents_this_tick[session] = count + 1
+
+	if sim.phase != "active":
+		_fail_intent(session, intent_id, "invalidState", kind)
+		return
+
+	match kind:
+		"recover":
+			if tick < int(cooldown_until.get(session + ":recover", -1)):
+				_fail_intent(session, intent_id, "cooldown", kind)
+				return
+			var item_id: String = str(data.get("itemId", ""))
+			if item_id == "":
+				_fail_intent(session, intent_id, "invalidState", kind)
+				return
+			var res: Dictionary = sim.recover(session, item_id)
+			if not bool(res.get("ok", false)):
+				_fail_intent(session, intent_id, str(res.get("reason", "invalidState")), kind)
+				return
+			cooldown_until[session + ":recover"] = tick + BAL.RECOVER_COOLDOWN_TICKS
+			_ok_ack(session, intent_id)
+			_broadcast({"t": Protocol.MSG_RECOVERED, "tick": tick, "itemId": item_id, "by": session})
+			print("[SERVER] INTENT session=", session, " id=", intent_id, " kind=recover ok=true itemId=", item_id, " tick=", tick)
+		"drop":
+			if tick < int(cooldown_until.get(session + ":drop", -1)):
+				_fail_intent(session, intent_id, "cooldown", kind)
+				return
+			var drop_id: String = str(data.get("itemId", ""))
+			if drop_id == "":
+				_fail_intent(session, intent_id, "invalidState", kind)
+				return
+			var dres: Dictionary = sim.drop_item(session, drop_id)
+			if not bool(dres.get("ok", false)):
+				_fail_intent(session, intent_id, str(dres.get("reason", "invalidState")), kind)
+				return
+			cooldown_until[session + ":drop"] = tick + BAL.DROP_COOLDOWN_TICKS
+			_ok_ack(session, intent_id)
+			print("[SERVER] INTENT session=", session, " id=", intent_id, " kind=drop ok=true itemId=", drop_id, " tick=", tick)
+		"speak":
+			var sres: Dictionary = sim.speak(session)
+			if not bool(sres.get("ok", false)):
+				_fail_intent(session, intent_id, str(sres.get("reason", "invalidState")), kind)
+				return
+			_ok_ack(session, intent_id)
+			print("[SERVER] INTENT session=", session, " id=", intent_id, " kind=speak ok=true tick=", tick)
+		"extract":
+			if tick < int(cooldown_until.get(session + ":extract", -1)):
+				_fail_intent(session, intent_id, "cooldown", kind)
+				return
+			# 记录撤离前在线玩家携带物（结算按人统计）
+			var carrying_before: Dictionary = {}
+			var online_ids: Array = sim.world["players"].keys()
+			online_ids.sort()
+			for osid_v in online_ids:
+				var osid: String = str(osid_v)
+				var ocarry: Array = sim.world["players"][osid].get("carrying", [])
+				carrying_before[osid] = ocarry.duplicate()
+			var eres: Dictionary = sim.extract(session)
+			if not bool(eres.get("ok", false)):
+				_fail_intent(session, intent_id, str(eres.get("reason", "invalidState")), kind)
+				return
+			cooldown_until[session + ":extract"] = tick + BAL.EXTRACT_COOLDOWN_TICKS
+			var my_xid: String = str(eres.get("extractionId", ""))
+			_ok_ack(session, intent_id, my_xid)
+			_settle_extraction(eres, carrying_before)
+			print("[SERVER] EXTRACT session=", session, " id=", intent_id, " extractionId=", my_xid,
+				" missionComplete=", eres.get("missionComplete", false), " tick=", tick)
+		_:
+			_fail_intent(session, intent_id, "invalidState", kind)
+
+
+# =========================================================================
+# 结算
+# =========================================================================
+
+func _settle_extraction(eres: Dictionary, carrying_before: Dictionary) -> void:
+	var mission_complete: bool = bool(eres.get("missionComplete", false))
+	var extraction_ids: Dictionary = eres.get("extractionIds", {})
+	var sids: Array = extraction_ids.keys()
+	sids.sort()
+	# extracted 事件广播（每人一条，含各自 extractionId）
+	for sid_v in sids:
+		var sid: String = str(sid_v)
+		_broadcast({"t": Protocol.MSG_EXTRACTED, "tick": tick, "by": sid, "extractionId": str(extraction_ids[sid])})
+	# 逐人 SettlementSummary → settle.py 幂等落账 → settled 定向下发
+	for sid_v in sids:
+		var sid: String = str(sid_v)
+		var carried: Array = carrying_before.get(sid, [])
+		var summary: Dictionary = _build_success_summary(sid, str(extraction_ids[sid]), carried, mission_complete)
+		var stored: Dictionary = _persist_summary(summary)
+		settled_sessions[sid] = true
+		if summary.get("unlocks", []).size() > 0:
+			var nick: String = str(session_info.get(sid, {}).get("nickname", ""))
+			if nick != "":
+				if not nickname_unlocks.has(nick):
+					nickname_unlocks[nick] = {}
+				for u in summary["unlocks"]:
+					nickname_unlocks[nick][str(u)] = true
+		_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+
+
+func _build_success_summary(sid: String, extraction_id: String, carried: Array, mission_complete: bool) -> Dictionary:
+	var recovered: Array = []
+	var sum: int = 0
+	for iid in carried:
+		var item_id: String = str(iid)
+		if not sim.item_meta.has(item_id):
+			continue
+		var val: int = int(sim.item_meta[item_id].get("economic", 0))
+		recovered.append({"itemId": item_id, "value": val})
+		sum += val
+	var total: int = sum + (BAL.MISSION_BONUS if mission_complete else 0)
+	var unlocks: Array = []
+	if recovered.size() >= BAL.UNLOCK_BATTERY_PACK_CONDITION_COUNT:
+		unlocks.append(BAL.UNLOCK_BATTERY_PACK_ID)
+	return {
+		"extractionId": extraction_id,
+		"sessionId": sid,
+		"missionId": sim.mission.mission_id,
+		"recovered": recovered,
+		"penalties": [],
+		"total": total,
+		"durabilityChanges": [],
+		"serverTime": tick,
+		"unlocks": unlocks,
+	}
+
+
+func _build_failed_summary(sid: String, carried: Array) -> Dictionary:
+	var lost: int = 0
+	for iid in carried:
+		var item_id: String = str(iid)
+		if sim.item_meta.has(item_id):
+			lost += int(sim.item_meta[item_id].get("economic", 0))
+	return {
+		"extractionId": "x_%s_0_fail" % sid,
+		"sessionId": sid,
+		"missionId": sim.mission.mission_id,
+		"recovered": [],
+		"penalties": [{"reason": "lost_cargo", "value": lost}],
+		"total": 0,
+		"durabilityChanges": [],
+		"serverTime": tick,
+		"unlocks": [],
+	}
+
+
+func _persist_summary(summary: Dictionary) -> Dictionary:
+	var side: Dictionary = _run_settle(summary)
+	var stored: Dictionary = summary
+	if bool(side.get("ok", false)):
+		if side.get("summary") is Dictionary:
+			stored = side["summary"]
+		else:
+			stored = summary.duplicate(true)
+		if not stored.has("unlocks"):
+			stored["unlocks"] = summary.get("unlocks", [])
+		print("[SERVER] SETTLE session=", stored.get("sessionId", ""), " extractionId=", stored.get("extractionId", ""),
+			" duplicate=", side.get("duplicate", false), " rows=", side.get("rows", -1),
+			" total=", stored.get("total", 0), " unlocks=", stored.get("unlocks", []),
+			" missionId=", stored.get("missionId", ""))
+	else:
+		print("[SERVER] SETTLE_ERROR session=", summary.get("sessionId", ""), " extractionId=", summary.get("extractionId", ""),
+			" detail=", str(side.get("error", "")))
+		stored = summary.duplicate(true)
+	return stored
+
+
+func _handle_raid_end() -> void:
+	if _raid_end_handled:
+		return
+	if sim.phase != "extracting" and sim.phase != "settled":
+		return
+	_raid_end_handled = true
+	# 失败结局：仍在线玩家逐一失败结算（total=0，penalties 记录）
+	if sim.mission.outcome == "failed":
+		var sids: Array = sim.world["players"].keys()
+		sids.sort()
+		for sid_v in sids:
+			var sid: String = str(sid_v)
+			if settled_sessions.has(sid):
+				continue
+			var p: Dictionary = sim.world["players"][sid]
+			var carrying: Array = p.get("carrying", [])
+			var summary: Dictionary = _build_failed_summary(sid, carrying)
+			var stored: Dictionary = _persist_summary(summary)
+			settled_sessions[sid] = true
+			_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+	# 宽限内未回/或登载时不在线的停放玩家：按失败结算 + 掉落
+	var gsids: Array = grace.keys()
+	gsids.sort()
+	for gsid_v in gsids:
+		var gsid: String = str(gsid_v)
+		var rec: Dictionary = grace[gsid]
+		grace.erase(gsid)
+		var snap: Dictionary = rec.get("snap", {})
+		var player: Dictionary = snap.get("player", {})
+		var carried: Array = player.get("carrying", [])
+		if not settled_sessions.has(gsid):
+			var fsummary: Dictionary = _build_failed_summary(gsid, carried)
+			var fstored: Dictionary = _persist_summary(fsummary)
+			settled_sessions[gsid] = true
+		sim.discard_parked_player(snap)
+		var token: String = str(rec.get("token", ""))
+		if token != "" and str(token_to_session.get(token, "")) == gsid:
+			token_to_session.erase(token)
+		session_info.erase(gsid)
+		print("[SERVER] REJOIN_FORFEIT session=", gsid, " tick=", tick)
+
+
+func _run_settle(summary: Dictionary) -> Dictionary:
+	_settle_call_count += 1
+	var request_path: String = "%s.req_%d.json" % [db_path, _settle_call_count]
+	var file := FileAccess.open(request_path, FileAccess.WRITE)
+	if file == null:
+		return {"ok": false, "error": "cannot write request file"}
+	file.store_string(JSON.stringify({"op": "settle", "summary": summary}))
+	file.close()
+	var output: Array = []
+	var args := PackedStringArray([settle_script_path, "--db", db_path, "--json-file", request_path])
+	var code: int = OS.execute("python", args, output, true)
+	var stdout: String = ""
+	for i in range(output.size()):
+		stdout += str(output[i])
+	stdout = stdout.strip_edges()
+	if code != 0:
+		print("[SERVER] PERSIST_ERROR rc=", code, " out=", stdout.substr(0, 300))
+		return {"ok": false, "error": stdout}
+	var parsed: Variant = JSON.parse_string(stdout)
+	if not (parsed is Dictionary):
+		return {"ok": false, "error": "invalid json from sidecar"}
+	return parsed
+
+
+# =========================================================================
+# 宽限过期
+# =========================================================================
+
+func _expire_grace() -> void:
+	if grace.is_empty():
+		return
+	var expired: Array = []
+	for sid_v in grace.keys():
+		var sid: String = str(sid_v)
+		if tick >= int(grace[sid].get("deadline_tick", -1)):
+			expired.append(sid)
+	expired.sort()
+	for sid_v in expired:
+		var sid: String = str(sid_v)
+		var rec: Dictionary = grace[sid]
+		grace.erase(sid)
+		sim.discard_parked_player(rec.get("snap", {}))
+		var token: String = str(rec.get("token", ""))
+		if token != "" and str(token_to_session.get(token, "")) == sid:
+			token_to_session.erase(token)
+		session_info.erase(sid)
+		print("[SERVER] REJOIN_EXPIRED session=", sid, " tick=", tick)
+		_broadcast({"t": Protocol.MSG_NOTICE, "tick": tick, "level": "warn", "text": "rejoin_expired", "sessionId": sid})
+
+
+# =========================================================================
+# 下行消息
+# =========================================================================
+
+func _room_static_payload() -> Dictionary:
+	return {
+		"t": Protocol.MSG_ROOM_STATIC,
+		"protocolVersion": Protocol.PROTOCOL_VERSION,
+		"roomSeed": sim.room_seed,
+		"units": BAL.UNITS_PER_METER,
+		"origin": {"x": 0.0, "y": 0.0},
+		"cellSize": BAL.CELL_SIZE,
+		"walls": MapGen.to_wall_lines(sim.map["walls"]),
+		"blocksSight": true,
+		"silhouetteRegistryVersion": Protocol.SILHOUETTE_REGISTRY_VERSION,
+		"tickRate": Protocol.TICK_RATE,
+		"rooms": sim.map["rooms"],
+		"colliders": sim.map["colliders"],
+		"extraction": sim.map["extraction"],
+		"size": sim.map["size"],
+	}
+
+
+func _send_state_to(sid: String) -> void:
+	var peer_id: int = int(session_to_peer.get(sid, 0))
+	if peer_id == 0:
+		return
+	var payload: Dictionary = sim.payload_for(sid)
+	# 剪影手势叠加：姿态/手势由 silhouette 层权威产出；sim 已按 healthBand 给 pose_down/pose_stand
+	var players_view: Dictionary = payload.get("players", {})
+	for pid_v in players_view.keys():
+		var pid: String = str(pid_v)
+		var gesture: String = str(sil.get_gesture(pid))
+		if gesture != "" and players_view[pid] is Dictionary:
+			var view: Dictionary = players_view[pid]
+			if view.has("silhouetteId") and str(view.get("silhouetteId", "")) != "pose_down":
+				view["silhouetteId"] = gesture
+				players_view[pid] = view
+	payload["players"] = players_view
+	payload["t"] = Protocol.MSG_STATE
+	payload["tick"] = tick
+	payload["phase"] = sim.phase
+	payload["ackSeq"] = int(last_processed_seq.get(sid, -1))
+	_send_json(peer_id, payload, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+
+
+func _store_ack(session: String, intent_id: int, ack: Dictionary) -> void:
+	if not processed_acks.has(session):
+		processed_acks[session] = {}
+	processed_acks[session][intent_id] = ack.duplicate(true)
+
+
+func _send_ack(session: String, ack: Dictionary) -> void:
+	var peer_id: int = int(session_to_peer.get(session, 0))
+	if peer_id != 0:
+		_send_json(peer_id, ack, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+
+
+func _send_to_session(sid: String, payload: Dictionary) -> void:
+	var peer_id: int = int(session_to_peer.get(sid, 0))
+	if peer_id != 0:
+		_send_json(peer_id, payload, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+
+
+func _broadcast(payload: Dictionary) -> void:
+	for sid_v in session_order:
+		var sid: String = str(sid_v)
+		var peer_id: int = int(session_to_peer.get(sid, 0))
+		if peer_id != 0:
+			_send_json(peer_id, payload, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+
+
+func _send_json(peer_id: int, payload: Dictionary, mode: int = MultiplayerPeer.TRANSFER_MODE_RELIABLE, channel: int = 0) -> void:
+	var bytes: PackedByteArray = JSON.stringify(payload).to_utf8_buffer()
+	var api: SceneMultiplayer = get_multiplayer() as SceneMultiplayer
+	api.send_bytes(bytes, peer_id, mode, channel)
+
+
+# =========================================================================
+# 内部
+# =========================================================================
+
+func _alloc_session_id() -> String:
+	# 并发上限 MAX_CLIENTS（在线 + 宽限停放）；sessionId 单调递增、永不复用（便于审计/重连后证明是新会话）。
+	if session_order.size() + grace.size() >= MAX_CLIENTS:
+		return ""
+	while _session_seq < 100000:
+		_session_seq += 1
+		var sid: String = "s_%02d" % _session_seq
+		if session_info.has(sid) or grace.has(sid) or sim.world["players"].has(sid):
+			continue
+		return sid
+	return ""
+
+
+func _make_token() -> String:
+	var a: int = _rng_net.next_int() & 0xFFFF
+	var b: int = _rng_net.next_int() & 0xFFFF
+	return "rt_%04x%04x" % [a, b]
+
+
+func _finish(reason: String) -> void:
+	if _finished:
+		return
+	_finished = true
+	print("[SERVER] DONE tick=", tick, " reason=", reason, " phase=", sim.phase,
+		" outcome=", sim.mission.outcome, " complete=", sim.mission.mission_complete,
+		" settled=", settled_sessions.size(), " sessionOrder=", session_order)
+	quit(0)

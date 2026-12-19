@@ -99,9 +99,20 @@
 - **ADR-002 复核结论**（design-strategist，详见 spec §9）：①失真只改呈现、不改类型、不减 AI 响应；②回声罐录音改 **latch**（取最近一条，删 `RECORD_WINDOW_S=10`）；③噤声偶 5–15s / 1.0 爆音采用；④共享冷却采用（全局 30s 只放 1 个，按 id 字典序顺延）；⑤voice 整条 drop 采用；⑥脱离 5s 采用；⑦手势改 `HOLD=24` / `CD=15`、`seen_seqs` 300 条滑窗、identityMark=会话序号；⑧cascadeDepth=8 采用。
 - **灰盒核心口径（相对 Sprint1 占位的调整）**：撤离窗口固定 t=300s 开 / t=540s 关（关窗未撤离=失败）；**登载协议**（窗口开 + 所有在线玩家在撤离区 + ≥1 站立，单人房例外，通过后全员同 tick 撤离）；任务 5 件异常（`targetCategory` 随机，带出 ≥2 且含目标 ≥1 → +20）；手电 100 电量 / 0.4 per s / 4 档（电量客户端本地推算、不进协议）；负重 `v=120×(1−0.35×clamp(W_eff,0,10)/10)×(1.2 若持浮石)`、3 槽 10kg；倒地 2 击、掉落全部携带物、2m 内 3s 救起；敌意实体「听伥」每局 1 只、刺激打分优先级与听觉/视觉公式按 spec §5；连锁停电 12s/房 不恢复、窗口开启即首跳闸；回声潮 N≥100 → 30s 重播 ×2；镜苔 0.5s 蓄能→假光 160u/0.6→2s 余辉→6s 冷却；浮石持者 ×1.2、每 5s 共振 0.30→0.80、静置 2m 内 W_eff×0.5。
 - **协议增量（PROTOCOL_VERSION 1→2）**：
-  - P1 `INTENT_KINDS` 加 `drop`；P2 `NOISE_KINDS` 扩为 `step/replay/burst/resonance/trip/tide/impact/rescue`；P3 `SettlementSummary` 加 `unlocks: string[]`（`settle.py` 同步）；P4 `mission.id = "m_recover2:<targetCategory>"`；P5 `mission.countdown` = 距下一个任务时间节点秒数。
+  - P1 `INTENT_KINDS` 加 `drop`、`speak`（预设喊话 → `sim.speak` 产生 voice 0.5）；P2 `NOISE_KINDS` 扩为 9 类 `step/replay/burst/resonance/trip/tide/impact/rescue/voice`；P3 `SettlementSummary` 加 `unlocks: string[]`（`settle.py` 同步）；P4 `mission.id = "m_recover2:<targetCategory>"`；P5 `mission.countdown` = 距下一个任务时间节点秒数。`roomStatic` 扩为 14 字段（`rooms/colliders/extraction/size`，只发几何不发实体）。
   - **P6（主理人拍板）**：镜苔假光源对外 payload 的 kind 映射为 `fluorescent`（服务端内部仍记 `fake`，对外契约灯 kind 仅 `flashlight/fluorescent/emergency`），避免客户端凭 kind 识破假光。
 - **其他拍板**：死亡惩罚 = 仅损失本局收益（D6 默认确认）；灰盒语音 = 预设喊话/文字产生 0.5 voice（D8 正式形式仍待产品负责人）；成长钩子 = 带出 ≥2 件解锁 `battery_pack`（初始电量 100→150，灰盒进程内按昵称持久化）。
 - **与 GDD 的简化（Δ1–Δ22）**：无门/无 toggleLight/无普通物资线索物/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议等，spec §10.2 全表；正式版再逐项补回。
 - **未验证**：灰盒真实玩家试玩（阶段④ Go/No-Go）、10 人验收（spec §8）、GPU 光照分项耗时、非 960×540 分辨率。
 - **决策人**：主理人（P1–P6、死亡惩罚、黑盒触发、灰盒语音）；设计数值由 design-strategist 负责，可调。
+
+### ADR-004：S2-HARDEN 收尾（voice 噪声类、剪影滑窗修复、gdUnit4 vendor、CI 接入）
+
+- **状态**：✅ 已采纳（2026-12-19，S2 收尾）
+- **`NOISE_KINDS` 定为 9 类**：`step/replay/burst/resonance/trip/tide/impact/rescue/voice`（`speak` 意图的 voice 事件走同一公开噪声通道；e2e 断言严格 `∈ NOISE_KINDS`，无特判）。`PROTOCOL_VERSION = 2` 不变。
+- **缺陷修复**：`game/server/silhouette.gd::process_gesture` 曾每次 `seen_order[session] = []` 清空 → `SEEN_SEQ_WINDOW=300` 裁剪永不生效；改为仅在缺失时初始化。新增 `tests/integration/silhouette_window_poc.gd`（13 条）并接入 `run_silhouette_poc.sh`；已对照验证旧实现会被断言抓住（300 条后 order=1 等）。
+- **gdUnit4**：上游 master（v7.0.0；v6.2.x 仅兼容到 Godot 4.7.1）vendored 到 `addons/gdUnit4/`（仅运行所需 275 文件，不启 EditorPlugin，CLI 模式）；`tests/unit` 3 套件 **16/16 PASS**（`bash tests/integration/run_gdunit4.sh`）。
+- **CI**：`.github/workflows/ci.yml` 保留 schema job；Godot 条件 job 新增 `run_raid_sim_poc.sh`（SKIP_REGRESSION=1）、`run_graybox_e2e.sh`、`run_reconnect_poc.sh` 与 gdUnit4 实跑步骤；窗口类（view_poc diag / client smoke）因无显示不入 CI。**GitHub runner 未实跑**（仅本地等价命令）。
+- **总回归**：`tests/integration/run_all.sh`（10 步，全量 ≈246s；`--skip-e2e` ≈97s）。主理人独立复跑：`[ALL] RESULT PASS (all steps green)`，246s。
+- **本机注记**：git-bash 直启 Godot console exe 偶发 `rc=127`；脚本支持 `GODOT_BIN=<shim>` 覆盖（`/tmp/godot_shim.sh`: `exec "<exe>" "$@"`）。
+- **未验证**：GitHub Actions runner、4 人满员长时稳定性、真人键鼠手感、GPU 性能剖析。

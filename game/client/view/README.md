@@ -76,11 +76,12 @@ lighting.set_a11y({"brightness": 1.0, "contrast": 1.0, "flicker_amp": 1.0})
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `walls` | `Array<Array>` 或 `Array<Dictionary>` | 世界坐标墙体线段 `[ax,ay,bx,by]` 或 `{ax,ay,bx,by}`；`+X 右 / +Y 下`；门洞 = 线段断口（**不要**把门洞补上）；每条线段 → 厚 `wall_thickness`（缺省 12）四边形 → 一个 `LightOccluder2D` |
-| `wall_thickness` | float，可选 | 缺省 `12.0`（世界像素） |
+| `wall_thickness` | float，可选 | 缺省 `12.0`（世界像素）。**正式接入请传 `wall_thickness: 16`（与 `roomStatic.colliders` 同厚 16）**；缺省 12 仅适用于 `tests/view_poc` 自生成 quads 的场景 |
 | `blocksSight` | bool，可选 | 缺省 `true`；`false` 时不建 occluder（诊断用，全部透光） |
 | `rooms` / `colliders` / `size` | — | 仅存档，本模块不使用（房间/碰撞体绘制归 `graybox_draw`） |
 
 - 与 `wall_quads` 的关系：线段 → 沿方向外扩 `half`、垂直外扩 `half` 的四边形；`graybox_draw` 的 `colliders` 用**同一公式**生成 AABB 即可与 occluder 零偏差（`tests/view_poc/view_poc.gd::_wall_quads()` 是参考实现）。
+- **正式接入：`configure({..., "wall_thickness": 16})`** —— `roomStatic.colliders` 厚度为 16，occluder 用同厚才能与灰盒 `colliders` 零偏差（`tests/view_poc` 自生成 quads 用 12 只是测试场景约定，正式客户端不要沿用缺省 12）。厚度只影响 occluder 四边形与遮挡边界，不影响三档阈值。
 - 可多次调用：先移除旧 occluder 节点再重建（同帧内 `remove_child` + `queue_free`，不受延迟释放影响）。
 
 ### 3.2 `set_lights(lights, angle_in_degrees := false)`
@@ -255,7 +256,7 @@ vm = {
 
 ## 8. 与工程侧对接清单（下一轮正式客户端接入点）
 
-1. `roomStatic.walls`（`PackedVector2Array` 成对 `ax,ay,bx,by`）→ 直接 `configure({... "walls": raw_pairs})`（`PackedVector2Array` 也可按 `w[i], w[i+1] …` 转成数组）。**门洞保持断口**，客户端不要自行补墙——occluder 与 `graybox_draw` 的 `colliders` 用同一份线段生成。
+1. `roomStatic.walls`（`PackedVector2Array` 成对 `ax,ay,bx,by`）→ 直接 `configure({... "walls": raw_pairs})`（`PackedVector2Array` 也可按 `w[i], w[i+1] …` 转成数组）。**门洞保持断口**，客户端不要自行补墙——occluder 与 `graybox_draw` 的 `colliders` 用同一份线段生成。**正式接入传 `wall_thickness: 16`（与 `roomStatic.colliders` 同厚 16）；缺省 12 仅适用于 `tests/view_poc` 自生成 quads。**
 2. `LightState` 数组（`protocol.FIELD_LIGHT` 七字段 + `kind`）→ 直接 `set_lights`；`angle` 弧度、`coneDeg` 度。**正式 kind 集合 = `flashlight` / `fluorescent` / `emergency`**（P6：镜苔假光源在 payload 里是 `fluorescent`，视觉不做"假"标记，见 §3.2.1；`mirror_fake`/`fake` 仅 standalone 测试）。**本地手电朝向可预测**：把预测后的 `angle` 放进本地玩家那条 `LightState` 即可；远端走你们的插值。`fluorescent` 接受任意 `x/y/range/intensity`（不要求房间中心）。
 3. 每帧 `set_view(camera.position, visible_world_size)`；`visible_world_size = 主视口像素尺寸 / camera.zoom`（若主相机固定 960×540、zoom=1 即 `(960,540)`）。
 4. band 逐客户端裁剪在服务端完成；客户端把收到的实体拼成 `vm`（L1 只有 stub 字段 → `graybox_draw` 自动只画灰剪影；L2 带 `surface`/`carrying`/`alertBand`）。

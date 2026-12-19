@@ -1,0 +1,572 @@
+# game_client.gd
+# 职责：Sprint2 可玩窗口客户端（project.godot run/main_scene）。真实 ENet 客户端：
+#   hello → welcome → roomStatic（lighting.configure + 灰盒几何）→ 30Hz input（WASD/方向 + 鼠标瞄准 + F 手电）
+#   → 每 state 组 view_model 喂 ArbGrayboxDraw、set_lights 喂 ArbLightingLayer、Camera2D 跟随本地玩家
+#   → 意图：E 最近可见物品 recover / Q drop / 1–6 gesture / T speak / 撤离区+开窗自动 extract（周期 0.5s ≤2Hz）
+#   → settled 结算面板（Enter/Esc 退出）。
+# 依赖：res://game/shared/{protocol,balance}.gd、res://game/client/{game_hud,remote_interpolator}.gd、
+#   res://game/client/view/lighting_layer.tscn（ArbLightingLayer, layer 10）、ArbGrayboxDraw（class_name, layer 0）。
+# 不引用 server/；HUD 在 CanvasLayer layer=20。
+# 移动表现（本轮决策，见 handoff）：本地玩家 = 权威 state 的自身位置（30Hz 直接跟随 + 相机平滑）；
+#   远端玩家 = remote_interpolator.gd 100ms 插值。prediction.gd 未接入（其和解重建的 world 不含 colliders，
+#   贴墙滑行不能收敛）→ TODO(engineering-lead, S3)：给 prediction.gd 增加 colliders 注入后再接本地预测。
+# CLI（`--` 之后）：--host=127.0.0.1 --port=8920 --nickname=player
+#   [--shot-path=<png> --shot-after=<sec>] [--quit-after=<sec>] [--auto-walk=1]
+extends Node2D
+
+const Protocol = preload("res://game/shared/protocol.gd")
+const BAL = preload("res://game/shared/balance.gd")
+const Interp = preload("res://game/client/remote_interpolator.gd")
+const HudScript = preload("res://game/client/game_hud.gd")
+const LightingScene = preload("res://game/client/view/lighting_layer.tscn")
+
+const DIR_NAMES: Array = ["右", "右下", "下", "左下", "左", "左上", "上", "右上"]
+const NOISE_NAMES: Dictionary = {
+	"step": "脚步", "replay": "回放", "burst": "爆音", "resonance": "共振",
+	"trip": "跳闸", "tide": "声潮", "impact": "撞击", "rescue": "救援", "voice": "喊话",
+}
+
+# ---- CLI ----
+var host: String = "127.0.0.1"
+var port: int = 8920
+var nickname: String = "player"
+var shot_path: String = ""
+var shot_after: float = -1.0
+var quit_after: float = -1.0
+var auto_walk: bool = false
+var connect_wait: float = 15.0
+
+# ---- 网络/会话 ----
+var peer: ENetMultiplayerPeer
+var connected: bool = false
+var hello_sent: bool = false
+var retry_clock: float = 0.0
+var elapsed: float = 0.0
+var session_id: String = ""
+var room_seed_v: int = -1
+var spawn: Vector2 = Vector2.ZERO
+var battery_init: float = 100.0
+var rejoin_token: String = ""
+var room_static: Dictionary = {}
+var static_ready: bool = false
+var server_tick: int = -1
+var phase: String = "prepare"
+var mission: Dictionary = {}
+var last_state: Dictionary = {}
+var state_count: int = 0
+
+# ---- 本地表现状态（仅呈现/输入，不是权威）----
+var my_pos: Vector2 = Vector2.ZERO
+var my_pos_valid: bool = false
+var cam_pos: Vector2 = Vector2.ZERO
+var input_seq: int = 0
+var torch_on: bool = false
+var battery: float = 100.0
+var carrying: Array = []
+var last_aim: Vector2 = Vector2.RIGHT
+var intent_id: int = 0
+var intent_seq: int = 0
+var last_extract_at: float = -100.0
+var settled_payload: Dictionary = {}
+var captions: Array = []
+var interps: Dictionary = {}
+var remote_last_seen: Dictionary = {}
+
+# ---- 节点 ----
+var graybox: ArbGrayboxDraw
+var lighting: ArbLightingLayer
+var camera: Camera2D
+var hud_layer: CanvasLayer
+var hud: Control
+
+var _shot_taken: bool = false
+var _hud_accum: float = 0.0
+var _quitting: bool = false
+
+
+func _ready() -> void:
+	for arg in OS.get_cmdline_user_args():
+		var text: String = str(arg)
+		if text.begins_with("--host="):
+			host = text.substr(7)
+		elif text.begins_with("--port="):
+			port = int(text.substr(7))
+		elif text.begins_with("--nickname="):
+			nickname = text.substr(11)
+		elif text.begins_with("--shot-path="):
+			shot_path = text.substr(12)
+		elif text.begins_with("--shot-after="):
+			shot_after = float(text.substr(13))
+		elif text.begins_with("--quit-after="):
+			quit_after = float(text.substr(13))
+		elif text.begins_with("--auto-walk="):
+			auto_walk = text.substr(12) == "1"
+	# 节点：灰盒绘制（layer 0）→ 光照层（layer 10）→ HUD（layer 20）→ 相机
+	graybox = ArbGrayboxDraw.new()
+	add_child(graybox)
+	lighting = LightingScene.instantiate()
+	add_child(lighting)
+	camera = Camera2D.new()
+	add_child(camera)
+	camera.make_current()
+	hud_layer = CanvasLayer.new()
+	hud_layer.layer = 20
+	add_child(hud_layer)
+	hud = HudScript.new()
+	hud_layer.add_child(hud)
+	if auto_walk:
+		torch_on = true
+	var api: MultiplayerAPI = get_multiplayer()
+	api.peer_packet.connect(_on_packet)
+	api.connected_to_server.connect(_on_connected)
+	api.server_disconnected.connect(_on_disconnected)
+	print("[CLIENT] START pid=", OS.get_process_id(), " host=", host, " port=", port, " nick=", nickname,
+		" window=", get_viewport_rect().size, " auto_walk=", auto_walk)
+	_connect()
+
+
+func _connect() -> void:
+	peer = ENetMultiplayerPeer.new()
+	var err: int = peer.create_client(host, port)
+	if err != OK:
+		print("[CLIENT] FATAL create_client err=", err)
+		_quit(1)
+		return
+	get_multiplayer().multiplayer_peer = peer
+	connected = false
+	hello_sent = false
+
+
+func _on_connected() -> void:
+	connected = true
+	hello_sent = true
+	_send_json({"t": "hello", "protocolVersion": Protocol.PROTOCOL_VERSION, "nickname": nickname})
+	print("[CLIENT] CONNECTED peer=", get_multiplayer().get_unique_id())
+
+
+func _on_disconnected() -> void:
+	connected = false
+	if not _quitting and settled_payload.is_empty():
+		print("[CLIENT] SERVER_DISCONNECTED tick=", server_tick, " phase=", phase)
+		_quit(1)
+
+
+func _send_json(d: Dictionary) -> void:
+	var api: SceneMultiplayer = get_multiplayer() as SceneMultiplayer
+	api.send_bytes(JSON.stringify(d).to_utf8_buffer(), Protocol.SERVER_PEER_ID, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+
+
+func _send_intent(kind: String, extra: Dictionary) -> int:
+	intent_id += 1
+	intent_seq += 1
+	var msg: Dictionary = Protocol.make_intent(kind, intent_id, intent_seq, extra)
+	_send_json(msg)
+	print("[CLIENT] INTENT id=", intent_id, " kind=", kind, " extra=", str(extra), " tick=", server_tick)
+	return intent_id
+
+
+func _quit(code: int) -> void:
+	if _quitting:
+		return
+	_quitting = true
+	print("[CLIENT] QUIT code=", code, " phase=", phase, " tick=", server_tick, " states=", state_count,
+		" elapsed=%.1f" % elapsed)
+	get_tree().quit(code)
+
+
+# =========================================================================
+# 收包
+# =========================================================================
+
+func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
+	var parsed: Variant = JSON.parse_string(bytes.get_string_from_utf8())
+	if not (parsed is Dictionary):
+		return
+	var data: Dictionary = parsed
+	var t: String = str(data.get("t", ""))
+	if t == "welcome":
+		session_id = str(data.get("sessionId", ""))
+		room_seed_v = int(data.get("roomSeed", -1))
+		spawn = Vector2(float(data.get("spawnX", 0.0)), float(data.get("spawnY", 0.0)))
+		my_pos = spawn
+		cam_pos = spawn
+		camera.position = cam_pos
+		battery_init = float(data.get("batteryInit", BAL.FLASHLIGHT_BATTERY_INIT))
+		battery = battery_init
+		rejoin_token = str(data.get("rejoinToken", ""))
+		print("[CLIENT] WELCOME session=", session_id, " mark=", int(data.get("identityMark", 0)),
+			" seed=", room_seed_v, " spawn=(%.1f,%.1f)" % [spawn.x, spawn.y], " batteryInit=", battery_init)
+	elif t == Protocol.MSG_ROOM_STATIC:
+		room_static = data
+		static_ready = true
+		lighting.configure({
+			"rooms": room_static.get("rooms", []),
+			"walls": room_static.get("walls", []),
+			"colliders": room_static.get("colliders", []),
+			"size": room_static.get("size", {}),
+			"wall_thickness": 16.0,   # 与 mapgen colliders 厚 16 一致（occluder 与灰盒墙零偏差）
+			"blocksSight": true,
+		})
+		print("[CLIENT] ROOMSTATIC rooms=", room_static.get("rooms", []).size(),
+			" walls=", room_static.get("walls", []).size(), " colliders=", room_static.get("colliders", []).size())
+	elif t == Protocol.MSG_STATE:
+		_on_state(data)
+	elif t == Protocol.MSG_ACK:
+		print("[CLIENT] ACK id=", int(data.get("id", -1)), " ok=", data.get("ok", false),
+			" reason=", str(data.get("reason", "")), " extractionId=", str(data.get("extractionId", "")))
+	elif t == Protocol.MSG_SETTLED:
+		settled_payload = data.get("payload", {})
+		print("[CLIENT] SETTLED total=", int(settled_payload.get("total", 0)),
+			" recovered=", settled_payload.get("recovered", []), " unlocks=", settled_payload.get("unlocks", []))
+	elif t == Protocol.MSG_RECOVERED:
+		print("[CLIENT] EVENT recovered itemId=", str(data.get("itemId", "")), " by=", str(data.get("by", "")))
+	elif t == Protocol.MSG_EXTRACTED:
+		print("[CLIENT] EVENT extracted by=", str(data.get("by", "")), " extractionId=", str(data.get("extractionId", "")))
+	elif t == "notice":
+		print("[CLIENT] NOTICE ", str(data.get("text", "")), " level=", str(data.get("level", "")))
+
+
+func _on_state(data: Dictionary) -> void:
+	state_count += 1
+	server_tick = int(data.get("tick", server_tick))
+	phase = str(data.get("phase", phase))
+	mission = data.get("mission", {})
+	last_state = data
+	if state_count == 1:
+		print("[CLIENT] STATE_FIRST tick=", server_tick, " phase=", phase, " mission=", mission)
+	var players: Dictionary = data.get("players", {})
+	var me: Dictionary = players.get(session_id, {})
+	if not me.is_empty():
+		my_pos = Vector2(float(me.get("x", my_pos.x)), float(me.get("y", my_pos.y)))
+		my_pos_valid = true
+		carrying = me.get("carrying", [])
+		if not bool(me.get("flashlightOn", false)) and torch_on and battery <= 0.0:
+			torch_on = false
+	# 远端插值缓冲（100ms）
+	for pid_v in players.keys():
+		var pid: String = str(pid_v)
+		if pid == session_id:
+			continue
+		var pl: Dictionary = players[pid]
+		var ip = interps.get(pid)
+		if ip == null:
+			ip = Interp.new(0.1)
+			interps[pid] = ip
+		if elapsed - float(remote_last_seen.get(pid, -100.0)) > 1.0:
+			ip.clear()
+		ip.push_snapshot(server_tick, float(pl.get("x", 0.0)), float(pl.get("y", 0.0)), elapsed)
+		remote_last_seen[pid] = elapsed
+	# 灯（全量刷新；angle 已是弧度；正式 kind 仅 flashlight/fluorescent/emergency）
+	var lights_dict: Dictionary = data.get("lights", {})
+	var light_arr: Array = []
+	for lid_v in lights_dict.keys():
+		light_arr.append(lights_dict[lid_v])
+	lighting.set_lights(light_arr)
+	# 噪声字幕（directionBand→方位 + kind + 失真模糊；无身份）
+	for n_v in data.get("noises", []):
+		if not (n_v is Dictionary):
+			continue
+		var n: Dictionary = n_v
+		var dir_i: int = clampi(int(n.get("directionBand", 0)), 0, 7)
+		var kind: String = str(n.get("kind", ""))
+		var distort: bool = float(n.get("distortion", 0.0)) > 0.01
+		var txt: String = "%s %s" % [DIR_NAMES[dir_i], str(NOISE_NAMES.get(kind, kind))]
+		if distort:
+			txt = "~ " + txt + "（失真）"
+		captions.append({"text": txt, "distort": distort, "t": elapsed})
+	while captions.size() > 5:
+		captions.pop_front()
+
+
+# =========================================================================
+# 每帧：相机 / 视图
+# =========================================================================
+
+func _process(delta: float) -> void:
+	elapsed += delta
+	if not connected:
+		if elapsed < connect_wait:
+			retry_clock += delta
+			if retry_clock >= 0.5:
+				retry_clock = 0.0
+				_connect()
+		return
+	if static_ready and my_pos_valid:
+		cam_pos = cam_pos.lerp(my_pos, clampf(delta * 14.0, 0.0, 1.0))
+		camera.position = cam_pos
+		var vs: Vector2 = get_viewport_rect().size
+		lighting.set_view(camera.position, vs / camera.zoom)
+		graybox.set_view_model(_build_vm())
+		_hud_accum += delta
+		if _hud_accum >= 0.1:
+			_hud_accum = 0.0
+			hud.set_model(_build_hud_model())
+	if shot_after >= 0.0 and not _shot_taken and elapsed >= shot_after and static_ready and state_count > 0:
+		_shot_taken = true
+		_capture_shot()
+	if quit_after >= 0.0 and elapsed >= quit_after:
+		_quit(0)
+
+
+func _build_vm() -> Dictionary:
+	var players: Array = []
+	var pmap: Dictionary = last_state.get("players", {})
+	for pid_v in pmap.keys():
+		var pid: String = str(pid_v)
+		var pl: Dictionary = pmap[pid]
+		if pid != session_id:
+			var ip = interps.get(pid)
+			if ip != null:
+				var smp: Dictionary = ip.sample(elapsed)
+				if bool(smp.get("valid", false)):
+					pl = pl.duplicate()
+					pl["x"] = float(smp["x"])
+					pl["y"] = float(smp["y"])
+		players.append(pl)
+	var items: Array = []
+	var imap: Dictionary = last_state.get("items", {})
+	for iid_v in imap.keys():
+		items.append(imap[iid_v])
+	var enemies: Array = []
+	var emap: Dictionary = last_state.get("enemies", {})
+	for eid_v in emap.keys():
+		enemies.append(emap[eid_v])
+	var ex: Dictionary = room_static.get("extraction", {}).duplicate()
+	ex["open"] = bool(mission.get("extractionOpen", false))
+	return {
+		"self_id": session_id,
+		"map": {
+			"rooms": room_static.get("rooms", []),
+			"colliders": room_static.get("colliders", []),
+			"extraction": ex,
+		},
+		"players": players,
+		"enemies": enemies,
+		"items": items,
+		"mission": {
+			"progress": mission.get("progress", 0.0),
+			"required": BAL.MISSION_TARGET_TOTAL,
+			"extractionOpen": bool(mission.get("extractionOpen", false)),
+			"countdown": float(mission.get("countdown", 0.0)),
+		},
+	}
+
+
+func _build_hud_model() -> Dictionary:
+	var tm: Array = []
+	var pmap: Dictionary = last_state.get("players", {})
+	for pid_v in pmap.keys():
+		var pid: String = str(pid_v)
+		if pid == session_id:
+			continue
+		var pl: Dictionary = pmap[pid]
+		var band: int = int(pl.get("band", 1))
+		var sil: String = str(pl.get("silhouetteId", ""))
+		var entry: Dictionary = {
+			"id": pid, "band": band, "identityMark": int(pl.get("identityMark", 0)),
+			"silhouetteId": sil, "down": sil == "pose_down",
+		}
+		if band >= 2:
+			entry["detail"] = "携带%d 手电%s 血量%d" % [
+				(pl.get("carrying", []) as Array).size(),
+				"开" if bool(pl.get("flashlightOn", false)) else "关",
+				int(pl.get("healthBand", 2)),
+			]
+		tm.append(entry)
+	var caps: Array = []
+	for c_v in captions:
+		var c: Dictionary = c_v
+		var age: float = elapsed - float(c.get("t", 0.0))
+		if age < 4.0:
+			caps.append({"text": str(c.get("text", "")), "distort": bool(c.get("distort", false)), "age": age})
+	var mid: String = str(mission.get("id", ""))
+	var target: String = mid.split(":")[1] if ":" in mid else ""
+	var weight: float = 0.0
+	for iid in carrying:
+		weight += float(BAL.ITEM_MASS.get(_item_kind(str(iid)), 0.0))
+	var b: int = 0
+	if battery >= BAL.FLASHLIGHT_BAND_HIGH:
+		b = 3
+	elif battery >= BAL.FLASHLIGHT_BAND_MID:
+		b = 2
+	elif battery > 0.0:
+		b = 1
+	var settled_out: Variant = null
+	if not settled_payload.is_empty():
+		settled_out = settled_payload
+	return {
+		"phase": phase,
+		"mission": {
+			"id": mid, "target": target, "progress": float(mission.get("progress", 0.0)),
+			"extractionOpen": bool(mission.get("extractionOpen", false)),
+			"countdown": float(mission.get("countdown", 0.0)),
+		},
+		"self": {
+			"sessionId": session_id, "battery": battery, "batteryInit": battery_init, "batteryBand": b,
+			"torchOn": torch_on, "carrying": carrying, "weight": weight, "inZone": _in_extraction(my_pos),
+		},
+		"teammates": tm,
+		"captions": caps,
+		"settled": settled_out,
+	}
+
+
+# =========================================================================
+# 30Hz 输入
+# =========================================================================
+
+func _physics_process(delta: float) -> void:
+	if not connected or not hello_sent or session_id == "" or not static_ready:
+		return
+	if torch_on:
+		battery = maxf(0.0, battery - BAL.FLASHLIGHT_DRAIN_PER_S * delta)
+		if battery <= 0.0:
+			torch_on = false
+	var mv: Vector2 = _read_move()
+	var aim: Vector2 = _read_aim()
+	input_seq += 1
+	var flags: int = BAL.INPUT_FLAG_TORCH if torch_on else 0
+	var msg: Dictionary = Protocol.make_input(
+		input_seq, maxi(server_tick, 0), mv.x, mv.y, aim.x, aim.y, flags
+	)
+	_send_json(msg)
+	# 撤离区 + 窗口开启 → 周期 0.5s（≤2Hz）请求 extract（服务端权威校验登载协议）
+	if bool(mission.get("extractionOpen", false)) and _in_extraction(my_pos) and elapsed - last_extract_at >= 0.5:
+		last_extract_at = elapsed
+		_send_intent("extract", {})
+
+
+func _read_move() -> Vector2:
+	if auto_walk:
+		var a: float = elapsed * 0.8
+		return Vector2(cos(a), sin(a * 1.7))
+	var m: Vector2 = Vector2.ZERO
+	if Input.is_physical_key_pressed(KEY_A) or Input.is_physical_key_pressed(KEY_LEFT):
+		m.x -= 1.0
+	if Input.is_physical_key_pressed(KEY_D) or Input.is_physical_key_pressed(KEY_RIGHT):
+		m.x += 1.0
+	if Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP):
+		m.y -= 1.0
+	if Input.is_physical_key_pressed(KEY_S) or Input.is_physical_key_pressed(KEY_DOWN):
+		m.y += 1.0
+	if m.length() > 1.0:
+		m = m.normalized()
+	return m
+
+
+func _read_aim() -> Vector2:
+	if auto_walk:
+		return Vector2(cos(elapsed * 1.9), sin(elapsed * 1.9))
+	var vs: Vector2 = get_viewport_rect().size
+	var ms: Vector2 = get_viewport().get_mouse_position()
+	var world: Vector2 = cam_pos + (ms - vs * 0.5)
+	var d: Vector2 = world - my_pos
+	if d.length() > 1.0:
+		last_aim = d.normalized()
+	return last_aim
+
+
+func _in_extraction(p: Vector2) -> bool:
+	var ex: Dictionary = room_static.get("extraction", {})
+	if ex.is_empty():
+		return false
+	var x: float = float(ex.get("x", 0.0))
+	var y: float = float(ex.get("y", 0.0))
+	return p.x >= x and p.x <= x + float(ex.get("w", 0.0)) and p.y >= y and p.y <= y + float(ex.get("h", 0.0))
+
+
+func _item_kind(iid: String) -> String:
+	for k in BAL.ITEM_MASS.keys():
+		var ks: String = str(k)
+		if iid == "item_" + ks or iid.begins_with("item_" + ks + "_"):
+			return ks
+	return ""
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not (event is InputEventKey):
+		return
+	var ke: InputEventKey = event
+	if not ke.pressed or ke.echo:
+		return
+	var key: int = ke.keycode
+	if not settled_payload.is_empty():
+		if key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_ESCAPE:
+			_quit(0)
+		return
+	if session_id == "" or not static_ready:
+		return
+	if key == KEY_F:
+		if battery > 0.0:
+			torch_on = not torch_on
+			print("[CLIENT] TORCH on=", torch_on)
+	elif key == KEY_E:
+		_action_recover()
+	elif key == KEY_Q:
+		if carrying.size() > 0:
+			_send_intent("drop", {"itemId": str(carrying[carrying.size() - 1])})
+	elif key == KEY_T:
+		_send_intent("speak", {})
+	elif key >= KEY_1 and key <= KEY_6:
+		var gi: int = clampi(key - KEY_1, 0, Protocol.GESTURE_IDS.size() - 1)
+		_send_intent("gesture", {"gesture": str(Protocol.GESTURE_IDS[gi])})
+
+
+func _action_recover() -> void:
+	var best_id: String = ""
+	var best_d: float = INF
+	var imap: Dictionary = last_state.get("items", {})
+	for iid_v in imap.keys():
+		var iid: String = str(iid_v)
+		var it: Dictionary = imap[iid]
+		if int(it.get("band", 0)) < 1:
+			continue
+		var d: float = my_pos.distance_to(Vector2(float(it.get("x", 0.0)), float(it.get("y", 0.0))))
+		if d < best_d:
+			best_d = d
+			best_id = iid
+	if best_id == "":
+		print("[CLIENT] RECOVER none_in_view")
+		return
+	_send_intent("recover", {"itemId": best_id})
+
+
+# =========================================================================
+# 截图
+# =========================================================================
+
+func _capture_shot() -> void:
+	await RenderingServer.frame_post_draw
+	var vp_tex: ViewportTexture = get_viewport().get_texture()
+	if vp_tex == null:
+		print("[CLIENT] SHOT_ERROR no viewport texture")
+		return
+	var img: Image = vp_tex.get_image()
+	if img == null:
+		print("[CLIENT] SHOT_ERROR null image")
+		return
+	var w: int = img.get_width()
+	var h: int = img.get_height()
+	var sum_l: float = 0.0
+	var nonblack: int = 0
+	var samples: int = 0
+	var step_px: int = 6
+	for y in range(0, h, step_px):
+		for x in range(0, w, step_px):
+			var c: Color = img.get_pixel(x, y)
+			var l: float = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+			sum_l += l
+			samples += 1
+			if l > 0.02:
+				nonblack += 1
+	var mean: float = sum_l / maxf(1.0, float(samples))
+	var ratio: float = float(nonblack) / maxf(1.0, float(samples))
+	var rc: int = img.save_png(shot_path)
+	var bytes: int = 0
+	var f := FileAccess.open(shot_path, FileAccess.READ)
+	if f != null:
+		bytes = int(f.get_length())
+		f.close()
+	print("[CLIENT] SHOT path=", shot_path, " rc=", rc, " size=%dx%d" % [w, h],
+		" mean=%.4f" % mean, " nonblack=%.4f" % ratio, " bytes=", bytes,
+		" phase=", phase, " tick=", server_tick, " torch=", torch_on)

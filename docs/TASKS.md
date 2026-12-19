@@ -37,10 +37,10 @@
 | # | 任务 | 负责人 | 状态 | 验收证据 |
 |---|---|---|---|---|
 | S1-0 | 安装 Godot 4.8 stable + 导出模板，跑通 headless 语法门 | engineering-lead | ✅ | `4.8.stable.official.6b1d9928d` 已装并验证；headless 加载/语法门/class_name 注册通过（提交 2936725） |
-| S1-1 | 工程骨架（res://game/{shared,server,client}/、project.godot、gdUnit4/CI） | engineering-lead | ✅ | 骨架落盘并通过语法门；CI 与 `.godot/` 忽略已加（gdUnit4 addon 因网络未装） |
+| S1-1 | 工程骨架（res://game/{shared,server,client}/、project.godot、gdUnit4/CI） | engineering-lead | ✅ | 骨架落盘并通过语法门；CI 与 `.godot/` 忽略已加（gdUnit4 addon 已于 S2-HARDEN vendor，见 S2-5） |
 | S1-2 | 钉 Godot 4.8 stable + 已核实 API 与 K1–K10 留档 | engineering-lead | ✅ | `docs/engine-reference/godot/README.md` 含实测记录与 K1/K2 实测结论 |
 | S1-3 | Python sqlite3 旁路持久化服务骨架（事务 + 幂等） | engineering-lead | ✅ | `tools/persistence/settle.py`：WAL + BEGIN IMMEDIATE + UNIQUE(session_id, extraction_id)；重复 settle 返回首次 summary 且 rows=1；独立复跑确认 |
-| S1-4 | 共享层协议 schema + 世界状态 + seeded RNG（纯 GDScript 值类型） | engineering-lead | ✅ | protocol/rng/world_state/step/visibility 已实现；schema 校验 51/51、17 项运行时冒烟通过；gdUnit4 单测脚本已写待装 addon 运行 |
+| S1-4 | 共享层协议 schema + 世界状态 + seeded RNG（纯 GDScript 值类型） | engineering-lead | ✅ | protocol/rng/world_state/step/visibility 已实现；schema 校验 51/51、17 项运行时冒烟通过；gdUnit4 单测 3 套件 16/16 已在 S2-HARDEN 实跑通过 |
 | S1-5 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | ✅ | 3 进程实测 PASS：两客户端加入、30Hz tick（delta=0.03333）、越权输入 clamp 审计、band=0 时 payload 无对方、恢复后收敛；`bash tests/integration/run_net_poc.sh` exit 0（`game/server/raid_server.gd` + `game/client/net_client.gd`） |
 | S1-6 | 移动预测 + 和解 + 远端插值最小实现 | engineering-lead | ✅ | 实测 PASS：确定性自检、注入 10 单位误差后 hard 和解拉回（final diff=0.00000）、远端 100ms 插值 strict_between=220/615 无越界；net 回归 + schema 51/51；`run_prediction_poc.sh` exit 0（`prediction.gd`/`remote_interpolator.gd`/`prediction_client.gd`） |
 | S1-7 | **可见性裁剪 PoC（B 路线最大风险）** | engineering-lead | ✅ | **结论：双同步器 FAIL（band=1 泄露 L2 字段）、逐客户端 send_bytes PASS（四断言全过，两客户端复现）**；主理人已独立复跑确认；决策 ADR-001 改用逐客户端 payload（提交 3419b5b） |
@@ -79,3 +79,23 @@
   7. 设计侧复核 ADR-002 占位与剪影/手势手感常量；真实玩家灰盒试玩（阶段④ Go/No-Go）。
   8. GPU 性能分项、4 光源压力、剪影六手势截图可辨度；audio 线接入。
   9. 公开试玩前必须拍板 D2'（PC 原生 only vs Web 通道）与其余 D5–D9。
+
+---
+
+## Sprint2：整合可玩灰盒单局（进行中）
+
+> 目标：把 Sprint1 的 11 个 PoC 整合成可玩的灰盒单局（进入→搜索→回收→撤离→结算）。唯一执行口径：`docs/gdd/graybox-mvp-spec.md`。决策：ADR-003。
+
+| # | 任务 | 负责人 | 状态 | 证据 |
+|---|---|---|---|---|
+| S2-1 | 灰盒单局规格 + ADR-002 复核（`docs/gdd/graybox-mvp-spec.md`） | design-strategist | ✅ | 918 行规格：撤离窗口 300/540s、登载协议、4 异常+2 环境异常、听伥 AI、地图/结算/试玩验收 |
+| S2-2 | 视觉模块：`ArbLightingLayer` + `ArbGrayboxDraw`（`game/client/view/`） | art-director | ✅ | `tests/view_poc/run_view_poc.sh all` → **53 PASS / 0 FAIL**（窗口 960×540）；主理人独立复跑 + 截图目检确认 |
+| S2-3 | 共享模拟层：balance/mapgen/raid_sim/镜苔/浮石/连锁停电/回声潮/听伥/mission_flow | engineering-lead | ✅ | `run_raid_sim_poc.sh` → **127/127 PASS**，schema 69/69，全量回归绿；主理人独立复跑确认（提交 `e1c6157`） |
+| S2-4 | **正式 RaidRoom 整合 + 可玩窗口客户端 + e2e + 重连** | engineering-lead | ✅ | `raid_room_server.gd` + `game_client.tscn`（接 `ArbLightingLayer`/`ArbGrayboxDraw`/`game_hud.gd`）+ `game_bot.gd`；主理人独立复跑 **e2e 99/99 PASS**、**reconnect 17/17 PASS**、**窗口冒烟 PASS**（截图 `tests/graybox_poc/out/client_shot.png` 已目检） |
+| S2-5 | gdUnit4 vendor + 滑窗修复 + `voice` 噪声类 + run_all + CI | engineering-lead | ✅ | `addons/gdUnit4` v7.0.0/master vendor → **16/16 PASS**；`run_silhouette_poc` 加 `[WINDOW]` 13 条（旧 bug 可被抓）；`run_all.sh` 全量 **246s 全绿**（主理人独立复跑）；CI 已加 raid_sim/e2e/reconnect 步骤（GitHub runner 未实跑） |
+
+**协议 v2 增量**（ADR-003，`PROTOCOL_VERSION 1→2`）：`INTENT_KINDS += drop, speak`；`NOISE_KINDS` 8 类；`FIELD_SETTLEMENT += unlocks`；`LIGHT_KINDS` 3 类（假光源对外伪装 `fluorescent`）；`mission.id = m_recover2:<targetCategory>`、`countdown`=距下一节点秒数。
+
+**灰盒已知简化/未验证**：Δ1–Δ22（无门/toggleLight/无敌意共鸣/单只敌人/无双人运输）；真实玩家试玩（阶段④ Go/No-Go）未做；GPU 光照分项耗时未测；`prediction.gd` 未接入正式客户端（本地用权威位置 30Hz + 相机平滑，远端 100ms 插值）；CI/GitHub runner 未实跑；4 人满员长时稳定性、真人键鼠手感未验证；`--battery-init`/解锁跨局账号持久化未接存储（仅进程内 + 结算返回 unlocks）；`settle.py` 同步调用仍在 tick 内。
+
+**总回归入口**：`bash tests/integration/run_all.sh`（10 步，≈246s；`--skip-e2e` ≈97s）；`bash tests/integration/run_gdunit4.sh`（16 条单测）；窗口类：`tests/view_poc/run_view_poc.sh all`（53 条）、`tests/integration/run_graybox_client_smoke.sh`（需显示环境）。

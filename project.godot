@@ -1,13 +1,19 @@
 ; 《异常回收局》Godot 4.8 工程配置
-; 阶段：阶段③技术搭建 / Sprint1 工程骨架（T5-S1-SCAFFOLD）
-; 说明：run/main_scene 当前指向占位主场景；dedicated server 入口由后续网络 Story 设置。
+; 阶段：Sprint2 灰盒（T6-S2-RACE）：run/main_scene = 可玩窗口客户端 game_client.tscn。
+; dedicated server / headless bot 入口：godot --headless --path . -s res://game/server/raid_room_server.gd（见 docs/engine-reference/godot/README.md §10）。
 
 [application]
 
 config/name="Anomaly Recovery Bureau"
-config/version="0.1.0-scaffold"
-run/main_scene="res://game/client/main_client.tscn"
+config/version="0.2.0-graybox"
+run/main_scene="res://game/client/game_client.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
+
+
+[display]
+
+window/size/viewport_width=960
+window/size/viewport_height=540
 
 [rendering]
 

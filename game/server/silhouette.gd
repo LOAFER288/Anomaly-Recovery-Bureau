@@ -90,9 +90,12 @@ func process_gesture(intent: Dictionary, session: String, tick: int) -> Dictiona
 	if intent_id < 0 or seq < 0:
 		return {"ok": false, "reason": "invalidState", "gesture": ""}
 	# 2) seq 去重（幂等/重放保护）
+	# T6-S2-HARDEN 修复：原实现在此无条件 `seen_order[session] = []`，导致下面的 300 条滑窗裁剪
+	#   永不触发（seen_order 每次只剩 1 条、seen_seqs 随会话增长）。改为仅在缺失时初始化。
 	if not seen_seqs.has(session):
 		seen_seqs[session] = {}
-	seen_order[session] = []
+	if not seen_order.has(session):
+		seen_order[session] = []
 	if seen_seqs[session].has(seq):
 		return {"ok": false, "reason": "rateLimited", "gesture": ""}
 	seen_seqs[session][seq] = true

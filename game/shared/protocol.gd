@@ -44,7 +44,7 @@ const MSG_NOTICE: String = "notice"
 
 # ---- 字段白名单（协议契约本体；CI 校验脚本以此为镜像比对）----
 const FIELD_INPUT = ["t", "seq", "tick", "moveX", "moveY", "aimX", "aimY", "flags"]
-const FIELD_ROOM_STATIC = ["t", "protocolVersion", "roomSeed", "units", "origin", "cellSize", "walls", "blocksSight", "silhouetteRegistryVersion", "tickRate"]
+const FIELD_ROOM_STATIC = ["t", "protocolVersion", "roomSeed", "units", "origin", "cellSize", "walls", "blocksSight", "silhouetteRegistryVersion", "tickRate", "rooms", "colliders", "extraction", "size"]
 const FIELD_STATE = ["t", "tick", "serverNow", "phase", "players", "enemies", "items", "lights", "mission"]
 const FIELD_STUB = ["id", "x", "y", "silhouetteId", "facingBand", "identityMark", "band"]
 const FIELD_PLAYER = ["id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying"]
@@ -59,7 +59,7 @@ const FIELD_ACK = ["t", "id", "ok", "reason", "tick", "extractionId"]
 const FIELD_SETTLEMENT = ["extractionId", "sessionId", "missionId", "recovered", "penalties", "total", "durabilityChanges", "serverTime", "unlocks"]
 const FIELD_SETTLEMENT_RECOVERED = ["itemId", "value"]
 const FIELD_SETTLEMENT_PENALTY = ["reason", "value"]
-const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture", "drop"]
+const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture", "drop", "speak"]
 const POSE_IDS = ["pose_stand", "pose_down", "pose_trapped"]
 const GESTURE_IDS = ["gesture_stop", "gesture_follow", "gesture_danger", "gesture_ok", "gesture_rescue", "gesture_look"]
 
@@ -73,7 +73,7 @@ const SILHOUETTE_IDS = [
 	"gesture_ok", "gesture_rescue", "gesture_look",
 ]
 const LIGHT_KINDS = ["flashlight", "fluorescent", "emergency"]
-const NOISE_KINDS = ["step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue"]
+const NOISE_KINDS = ["step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue", "voice"]
 const ACK_REASONS = ["outOfRange", "cooldown", "notOwner", "invalidState", "rateLimited"]
 
 

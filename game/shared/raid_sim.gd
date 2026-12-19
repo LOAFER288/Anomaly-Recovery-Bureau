@@ -148,7 +148,7 @@ func _init(room_seed_value: int, opts: Dictionary = {}) -> void:
 
 	signal_bus = SignalBus.new(AnomalyConstants.MAX_SIGNALS_PER_TICK, AnomalyConstants.MAX_CASCADE_DEPTH)
 	env = EnvAnomalies.new(map, lights, signal_bus, _rng_env)
-	mission = MissionFlow.new(map, item_meta, room_seed_value)
+	mission = MissionFlow.new(map, item_meta, room_seed_value, opts)
 
 	# ---- 听伥（每局 1 只）----
 	var enemy_count: int = int(opts.get("enemy_count", BAL.ENEMY_COUNT))
@@ -471,7 +471,7 @@ func _collect_raw_noise(pids: Array) -> Array:
 
 
 func _maybe_open_window(active_elapsed: float) -> void:
-	if _window_opened or active_elapsed < BAL.EXTRACTION_OPEN_S:
+	if _window_opened or active_elapsed < mission.open_at:
 		return
 	_window_opened = true
 	var beacon: Dictionary = lights.get("beacon_exit", {})
@@ -983,6 +983,78 @@ func world_signature() -> String:
 	parts.append("THREAT|%d" % threat_events.size())
 	parts.append("NOISE_ID|%d" % _next_noise_id)
 	return "|".join(parts).sha256_text()
+
+
+# =========================================================================
+# 掉线停放 / 重连恢复（供 raid_room 断线宽限使用；保留实体与携带物，不参与在线判定）
+# =========================================================================
+
+func export_player(session_id: String) -> Dictionary:
+	# 把玩家从在线世界摘出（不结算、不掉落携带物；携带物保持在原 carriedBy=sessionId）；
+	# 保留 player_identity 预订 identityMark，避免宽限期内新玩家复用。
+	if not world["players"].has(session_id):
+		return {}
+	var player: Dictionary = world["players"][session_id].duplicate(true)
+	var snap: Dictionary = {
+		"sessionId": session_id,
+		"player": player,
+		"battery": float(player_battery.get(session_id, 0.0)),
+		"identityMark": int(player_identity.get(session_id, 0)),
+		"invuln": float(invuln_timer.get(session_id, 0.0)),
+		"rescue": float(rescue_progress.get(session_id, 0.0)),
+		"step_timer": float(step_noise_timer.get(session_id, 0.0)),
+	}
+	world["players"].erase(session_id)
+	lights.erase("fl_%s" % session_id)
+	player_battery.erase(session_id)
+	invuln_timer.erase(session_id)
+	rescue_progress.erase(session_id)
+	step_noise_timer.erase(session_id)
+	prev_positions.erase(session_id)
+	timeline_log.append({"tick": tick, "event": "player_exported", "sessionId": session_id})
+	return snap
+
+
+func import_player(session_id: String, snap: Dictionary) -> bool:
+	if snap.is_empty() or world["players"].has(session_id):
+		return false
+	var player: Dictionary = snap.get("player", {}).duplicate(true)
+	if player.is_empty():
+		return false
+	world["players"][session_id] = player
+	player_battery[session_id] = float(snap.get("battery", BAL.FLASHLIGHT_BATTERY_INIT))
+	var mark: int = int(snap.get("identityMark", 0))
+	if mark > 0:
+		player_identity[session_id] = mark
+	invuln_timer[session_id] = float(snap.get("invuln", 0.0))
+	rescue_progress[session_id] = float(snap.get("rescue", 0.0))
+	step_noise_timer[session_id] = float(snap.get("step_timer", 0.0))
+	var pos := Vector2(float(player.get("x", 0.0)), float(player.get("y", 0.0)))
+	prev_positions[session_id] = pos
+	_set_flashlight_light(session_id, player, float(snap.get("battery", 0.0)), bool(player.get("flashlightOn", false)))
+	timeline_log.append({"tick": tick, "event": "player_imported", "sessionId": session_id})
+	return true
+
+
+func discard_parked_player(snap: Dictionary) -> void:
+	# 宽限过期：掉线玩家的携带物落在其最后位置并解除归属；identityMark 释放。
+	if snap.is_empty():
+		return
+	var sid: String = str(snap.get("sessionId", ""))
+	var player: Dictionary = snap.get("player", {})
+	var px: float = float(player.get("x", 0.0))
+	var py: float = float(player.get("y", 0.0))
+	for iid in player.get("carrying", []):
+		var item_id: String = str(iid)
+		if world["items"].has(item_id):
+			var it: Dictionary = world["items"][item_id]
+			it["carriedBy"] = ""
+			it["x"] = px
+			it["y"] = py
+			world["items"][item_id] = it
+	if sid != "":
+		player_identity.erase(sid)
+	timeline_log.append({"tick": tick, "event": "player_discarded", "sessionId": sid})
 
 
 # =========================================================================

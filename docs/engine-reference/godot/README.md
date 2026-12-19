@@ -336,3 +336,80 @@ SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
 - 结算 `SettlementSummary`（含 unlocks 与 sqlite 幂等落账）、断线宽限/重连全量快照、`intents.gd` 的 drop/槽重校验/登载协议与 `silhouette` 层正式接入不在本轮共享层范围，下一轮 S2-RACE/HARDEN 处理。
 - 镜苔假光源的对外 id 目前映射为 `light_<instId>`（P6 仅规范了 kind 映射；id 若需彻底匿名化由主理人拍板）。
 - 假光源/回声罐方向失真等仅做逻辑与事件字段断言，未做真实渲染/听感验证（headless 无显示）。
+
+---
+
+## 10. Sprint2 正式房间服务端 / 可玩客户端 / 灰盒 e2e（T6-S2-RACE）实测记录（2026-12-19）
+
+**口径**：`docs/gdd/graybox-mvp-spec.md` §9.2 + 主理人 T6-S2-RACE 派单（A 正式服务端 / B 可玩窗口客户端 / C headless bot e2e + 断线重连 / D 窗口冒烟 / E 回归）。
+**新增文件**：
+- `game/server/raid_room_server.gd`（`extends SceneTree`；`-s` 直接跑；旧 `intent_server.gd`/`raid_server.gd`/`silhouette_server.gd` 等 PoC 不动）：
+  ENet ≤4 人 → `hello`(protocolVersion=2/nickname/可选 rejoinToken) → `welcome`{sessionId,identityMark,protocolVersion,tickRate,roomSeed,spawnX,spawnY,rejoinToken,rejoined,phase,batteryInit} → `roomStatic`（**仅几何**：t/protocolVersion/roomSeed/units/origin/cellSize/walls/blocksSight/silhouetteRegistryVersion/tickRate/rooms/colliders/extraction/size 共 14 字段）→ 每 tick（`_physics_process`，30Hz，实测 delta 0.03333）消费每玩家 1 条 input（seq 严格递增去重、越界 clamp 并 AUDIT 日志、FIFO 缓冲 64 满丢最旧；无输入时保持上次 flags/aim 并清零 move）→ `sim.step` → 剪影权威（healthBand≤0 → pose_down，手势键优先叠加到 `players[*].silhouetteId`）→ 意图队列（每 tick 1 条/会话、seq 去重、单会话同时在途仅 1 条由 ack 往返自然限速）→ 逐客户端 `sim.payload_for(sid)` + 信封 `t=state,tick,phase,ackSeq` 用 `send_bytes` RELIABLE JSON 定向下发。
+  意图：`recover`/`drop`/`speak`/`extract`/`gesture`（`gesture` 走 `game/server/silhouette.gd::process_gesture`；伪造 `silhouetteId/pose/sessionId` → invalidState）；原因码 `outOfRange/cooldown/notOwner/invalidState/rateLimited`；**同 session 同 intent id 重放**命中 `processed_acks` 缓存回同一 ack（日志 `INTENT_REPLAY`，不二次结算）。
+  撤离结算：`extract` 成功 → `extracted` 广播（每人含各自 `extractionId=x_<sid>_<tick>_1`）→ 逐人 `SettlementSummary`（`recovered[{itemId,value}]` 取 `sim.item_meta.economic`、`mission_complete` 时 +`MISSION_BONUS=20`、`penalties=[]`、`unlocks`：本人带出 ≥2 件 → `["battery_pack"]` 否则 `[]`）→ `OS.execute python tools/persistence/settle.py --db --json-file`（幂等）→ `settled` 定向。失败结局（windowExpired/teamWiped）给在线玩家/宽限停放者发 `settled`（total=0、`penalties=[{reason:"lost_cargo",value}]`、unlocks=[]）。
+  断线宽限（`--rejoin-grace`，默认 30s）：断线 → `sim.export_player` 停放（实体摘出在线世界、携带物仍 carriedBy=原 session、identityMark 占用）+ `REJOIN_GRACE_OPEN` 广播 notice；宽限内 `hello` 带 token → `sim.import_player` → `REJOIN_OK`，welcome `rejoined=true` 同 sessionId/mark/位置/携带，随后 `roomStatic` → 当前 band 全量 state；过期 `_expire_grace` → `sim.discard_parked_player`（携带物落原地、释放 mark）+ `REJOIN_EXPIRED`。
+  **sessionId 改为单调不复用**（`s_01, s_02, …`；并发上限 4 = 在线+宽限停放），用于证明宽限过期后回来的是新会话。
+  CLI：`--port= --seed= --tick-limit= --window-open= --window-close= --rejoin-grace= --force-blackout= --battery-init= --db= --settle-script= --enemy-count=`；任何覆盖默认值的项日志打 `TEST_OVERRIDE`。
+- `game/client/game_client.tscn` + `game_client.gd`（**project.godot `run/main_scene` 已改为它**；`[display] viewport 960×540`）：窗口 gl_compatibility 客户端。程序化加入 `ArbGrayboxDraw`（layer 0）→ `lighting_layer.tscn` 实例（ArbLightingLayer, layer 10）→ `Camera2D` → HUD CanvasLayer layer 20；`roomStatic` → `lighting.configure({rooms,walls,colliders,size,wall_thickness:16,blocksSight:true})`（厚度 16 与 mapgen colliders 同源，occluder 与灰盒墙零偏差）；每 state `lighting.set_lights(lights 数组, 弧度)`、组 `view_model` → `graybox.set_view_model`；每帧 `lighting.set_view(camera.position, 视口/zoom)`、相机 `lerp` 跟随本地玩家。输入 30Hz（WASD/方向 + 鼠标瞄准 + F 手电 flags bit0、E 最近可见物品 recover、Q drop、1–6 六手势、T speak、撤离区+开窗自动 extract 周期 0.5s）；HUD 见 `game_hud.gd`；`settled` → 结算面板，Enter/Esc 退出。CLI：`--host= --port= --nickname= [--shot-path= --shot-after= --quit-after=] [--auto-walk=1]`。
+  **移动表现**：本地玩家 = 权威 state 自身位置（30Hz 直接跟随 + 相机平滑）；远端 = `remote_interpolator.gd` 100ms 插值。**`prediction.gd` 未接入**（原因：其 `on_authority` 重建的 base world 由 `WorldState.make_world` 生成不含 colliders，贴墙滑行时预测与权威无法收敛；需先在 prediction.gd 增加 colliders 注入接口）→ TODO(S3)。
+- `game/client/game_hud.gd`（HUD Control，纯呈现）：相位/任务(target/progress/开窗/倒计时)、自身电量（本地推：welcome.batteryInit=100 或 150，开手电 0.4/s，4 档 高≥50/中≥20/低/空）、携带/槽(3)/重量(10kg)、队友（band2 才细节；band1 只「?」+ identityMark 形状徽记；倒地提示）、噪声字幕（directionBand 0..7→右/右下/下/左下/左/左上/上/右上 + kind 中文 + 失真「~…（失真）」；无身份）、结算面板（total/recovered/任务奖励/unlocks 名称、损失项）。字体用 `SystemFont`（Microsoft YaHei/SimHei/Noto CJK…），实测中文渲染正常。
+- `game/client/bot_nav.gd`（只吃 roomStatic size/colliders 的 16u 栅格 + 外扩 11 阻挡 + 8 邻域 BFS + 视线拉直）与 `game/client/game_bot.gd`（headless 真实 ENet bot：`--mode=raid` 角色 A 只取 target 类别、B 只取非目标类别（互不争抢），扫描每房 4 个象限点（自转瞄准）→ 发现即 fetch → 近距 recover；`--mode=reconnect` 重连演练；产出 JSON 报告供断言）。
+- `tests/integration/run_graybox_e2e.sh` + `graybox_e2e_check.py`（99 条）、`tests/integration/run_reconnect_poc.sh` + `graybox_reconnect_check.py`（17 条）、`tests/integration/run_graybox_client_smoke.sh`（窗口截图，PNG 落 `tests/graybox_poc/out/client_shot.png`）。
+- 改动：`game/shared/protocol.gd`（`FIELD_ROOM_STATIC` += rooms/colliders/extraction/size；`INTENT_KINDS += "speak"`；`PROTOCOL_VERSION` 仍 2）、`tools/ci/schema_validate.py` 镜像同步（69 项）、`game/shared/mission_flow.gd`（opts 覆盖 `window_open_s/window_close_s`）、`game/shared/raid_sim.gd`（opts `enemy_count/battery_init/window_*` 透传；`export_player/import_player/discard_parked_player` 停放接口；玩家 `speedMult`）、`project.godot`（main_scene + 960×540）、`game/client/game_bot.gd` 等新脚本 `.uid`（`--editor --quit` 生成；另生成 `tests/integration/raid_sim_poc.gd.uid`）。
+
+**本机实测（headless + 窗口，Godot 4.8.stable.official.6b1d9928d）**：
+- 语法门：`--check-only` 逐脚本 exit 0（raid_room_server / bot_nav / game_bot / game_client / game_hud）。
+- `bash tests/integration/run_graybox_e2e.sh` → `[CHECK] SUMMARY pass=99 fail=0` / `[RUNNER] RESULT PASS`（整轮约 2 分 31 秒，extract 在 tick 4090≈136s，`DONE tick=4420 reason=settled_hold`）。
+  实测摘录：`JOIN s_01 mark=1 spawn=(208,144)` / `s_02 mark=2 spawn=(304,144)`（dist 96）；`roomStatic` 14 键、8 房、colliders 65、walls 89；物品 band1 键恰 7 stub（如 `item_echo_canister` firstBand=1 → band2 surface=`brass_canister`）、`band0Count=0`、`stub7Violations=0`、`noiseFieldViolations=0`；lightKinds=[emergency,flashlight,fluorescent]；noiseKinds=[burst,replay,step,trip]（+B 的 speak 产生 `voice`，见缺口）；A recover `item_echo_canister`(tick1203)+`item_echo_canister_2`(tick3169)，B `item_mirror_moss`（tick2242，drop→recover 后 2718）；服务端日志：`extract ok=false reason=invalidState`（窗口未开，tick302，A/B 各 1）、`extract ok=false invalidState`（B 单人在区 tick2719）、`GESTURE ok=false invalidState`（伪造 silhouetteId）+ `GESTURE ok=true gesture_ok`、`speak ok=true`、`recover outOfRange`×3（越距负例）；`EXTRACT s_01 id=106 extractionId=x_s_01_4090_1 missionComplete=true`；`SETTLE s_01 total=40.0 unlocks=["battery_pack"] rows=1.0`、`SETTLE s_02 total=24.0 unlocks=[] rows=2.0`（A=echo 10+10+奖励20；B=moss 4+奖励20）；`INTENT_REPLAY s_01 id=106 ok=true extractionId=x_s_01_4090_1`；sqlite `count` rows=2，keys `[(s_01,x_s_01_4090_1,40),(s_02,x_s_02_4090_1,24)]`，同摘要重放 `duplicate=true rows_after=2`。
+- `bash tests/integration/run_reconnect_poc.sh` → `[CHECK] SUMMARY pass=17 fail=0` / `[RUNNER] RESULT PASS`（约 35 秒）：断线 0.8s 后重连 → welcome `rejoined=true` 同 `s_01`/mark=1、消息序 `[welcome, roomStatic, state, state]`、第一 state 携带 `["item_echo_canister"]`；再断线 3.0s（> grace 2s）后重连 → `rejoined=false`、新 `s_02`、携带空、`REJOIN_EXPIRED`。
+- `bash tests/integration/run_graybox_client_smoke.sh` → `[RUNNER] RESULT PASS`：窗口客户端 exit 0，`SHOT path=…/tests/graybox_poc/out/client_shot.png rc=0 size=960x540 mean=0.0787 nonblack=1.0000 bytes=51505 phase=active tick=310 torch=true`；PNG 头魔数校验通过（已目视确认：HUD 中文/光照层径向灯光+手电锥/遮挡/灰盒玩家均在）。`--auto-walk=1` 走位 + 手电（电量 97/100 高 档）。
+- 默认参数 sanity（无 TEST_OVERRIDE：enemy=1、window 300/540）：server READY `windowOpen=300.0 windowClose=540.0` + 1 bot 13s → 388 states、lightKinds 3、noiseKinds=[step]、band0=0、无 SCRIPT ERROR。
+- 回归：anomaly(31)/prediction/net/intent_settle/silhouette/visibility/raid_sim(127) 全 `RESULT PASS`；`tests/view_poc/run_view_poc.sh all` → `RESULT PASS (53 PASS / 0 FAIL)`；`schema_validate.py` → `69/69`。
+
+**实测坑 / 引擎注意**：
+- 本机 git-bash 启动 `Godot_v4.8-stable_win64_console.exe` 偶发 `No such file or directory`（ENOENT，重试即成功）→ 三个新 runner 均为 服务端/bot 启动加了最多 3 次重试（以日志 `READY`/`BOT] START` 判成功）。
+- `OS.execute("python", settle.py …)` 同步阻塞在 tick 内（2 人结算 ≈ 每调用 0.1–0.3s；实测 extract 前后 tick 间隔可见停顿），灰盒可接受；正式版应移后台（TODO）。
+- 单帧 `_send_state_to` 里 JSON 序列化逐客户端（≤4 人）开销可忽略；`payload_for` 每客户端做全量 band 计算（可见性线段 O(walls)）实测 4 人规模无压力，未做大房间压力测试。
+- e2e 实时预算：seed=7 共 8 房，bot 120u/s 真实寻路（每个扫描房 4 象限点 × 0.52s 自转），A 需扫 5 个房才集齐 2 件 target → 实测撤离在 raid≈136s。故 e2e 用 `--window-close=180 --tick-limit=6000`（并 `--enemy-count=0` 去听伥随机性）；**主理人派单建议的 close=45 / tick-limit≈1800 在真实移速下不够走完**。
+- headless 渲染为空图 → 截图只在窗口模式做（`get_viewport().get_texture().get_image()` 窗口下可读，960×540 实测 51KB PNG）。
+
+**协议 / 契约缺口（已上报，待主理人拍板）**：
+- `speak` 产生的 voice(0.5) 信号经既有管道成为公开噪声事件，`kind="voice"` **不在 `NOISE_KINDS` 8 类**内（raid_sim_poc 既有断言也以 `kind=="voice"` 观测）。本轮**未改 `NOISE_KINDS`**（协议值集属契约，docs/protocol.md 与 GDD §9.2 均写 8 类）；e2e 对 kind 的断言放行 `voice` 并单独打印。建议：`NOISE_KINDS += "voice"`（protocol.gd/schema/protocol.md/GDD 同步，版本仍可保持 2）。
+- `game/server/silhouette.gd`（S1 既有，未改）：`process_gesture` 内 `seen_order[session] = []` 每次无条件清空 → `SEEN_SEQ_WINDOW=300` 裁剪永不触发（`seen_seqs` 随会话增长）。去重功能正确，仅内存窗口失效；未动以免影响 S1 已验收语义，建议 S3 一并修。
+- e2e 中 `A/B 各 1 条账本行`：`SettlementSummary` 为**每会话**一条（extractionId 每人一份 `x_<sid>_<tick>_1`），故一次全员撤离落 2 行（派单「行数=1」对应单会话口径）。
+
+**启动命令**：
+- 服务端：`godot --headless --path . -s res://game/server/raid_room_server.gd -- --port=8920 --seed=7 [--window-open=300 --window-close=540 --rejoin-grace=30 --tick-limit=0 --enemy-count=1 --db=<sqlite>]`
+- 客户端（窗口）：`godot --path . res://game/client/game_client.tscn -- --host=127.0.0.1 --port=8920 --nickname=me`
+- bot：`godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role=A --nickname=botA --report=<json>`
+
+---
+
+## 11. Sprint2 收尾：harden（T6-S2-HARDEN）实测记录（2026-12-19）
+
+**本轮改动**：
+- `game/shared/protocol.gd`：**`NOISE_KINDS` 8→9 类** `["step","replay","burst","resonance","trip","tide","impact","rescue","voice"]`（主理人拍板：`speak` 产生的 voice(0.5) 经既有管道成为公开噪声事件，`kind="voice"` 合法）；`PROTOCOL_VERSION` 仍 2。
+- `tools/ci/schema_validate.py`：CANONICAL `NOISE_KINDS` 镜像同步（仍 69 项）。
+- `tests/integration/graybox_e2e_check.py`：去掉 voice 特判，`noises[].kind` 断言改为严格 `∈ NOISE_KINDS`（9 类）；`run_graybox_e2e.sh` 头注释同步。
+- `game/server/silhouette.gd`：**修 `seen_order` 滑窗 bug** —— `process_gesture` 里原为无条件 `seen_order[session] = []`（每次调用把顺序表清空 → `while order.size() > SEEN_SEQ_WINDOW: pop_front + seen_seqs.erase` 永不触发，`seen_seqs` 随会话增长）。改为 `if not seen_order.has(session): seen_order[session] = []`（仅缺失时初始化），保留 append + 裁剪逻辑。去重/冷却/每 tick 1 条等语义不变。
+- `tests/integration/silhouette_window_poc.gd`（新增，纯核心无网络）+ `run_silhouette_poc.sh` 首步接入（`[WINDOW]` 前缀，失败计入 FAILED）。
+- `tests/integration/run_all.sh`（新增，一键非窗口回归）。
+- `addons/gdUnit4/`（**vendored**：上游 gdUnit4 `master` @ `0cd4eb79228fb36f61200905fa4c02afc8cfee10`，`plugin.cfg version=7.0.0`；只 vendor 运行所需 `bin/ src/ plugin.cfg plugin.gd LICENSE runtest.cmd runtest.sh`，未带 addon 自带 `test/`；275 文件 ≈1.8MB）。`tests/integration/run_gdunit4.sh`（新增，本地一键 CLI 跑 tests/unit）。
+- `.github/workflows/ci.yml`：`gdUnit4` 步骤由"缺 addon 即 exit 1"改为实跑（`-a res://tests/unit -c -rd /tmp/gdunit_reports`）；Godot job 增加 `run_raid_sim_poc.sh`（`SKIP_REGRESSION=1`）、`run_graybox_e2e.sh`、`run_reconnect_poc.sh` 三步（`GODOT_BIN` 经 job env 传入；窗口类不跑）；`godot-prerequisite` 告警文案同步。
+- `docs/protocol.md`/`docs/DECISIONS.md`（NOISE_KINDS 9 类/roomStatic 扩展）由主理人同步，见其提交。
+
+**本机实测（Godot 4.8.stable.official.6b1d9928d）**：
+- 滑窗断言 `run_silhouette_poc.sh`：`[WINDOW] SUMMARY passed=13 failed=0` / `RESULT PASS`（整脚本 `[RUNNER] RESULT PASS`，11s）。
+  实测值：seq 1..300 受理后 `seen_seqs=300 / seen_order=300`、首元素=1；第 301 条后仍 300 且 `seen_seqs` 不含 1、首元素=2；305 条后恰保留 6..305（1..5 被逐出）；窗口内重放 seq=305 → rateLimited；被逐出的 seq=1 再到达按新 seq 受理并使 seq=6 出窗；新 session 滑窗独立 0/0；同 tick 第二条 rateLimited。
+  **回归对照（把旧实现 `seen_order[session] = []` 临时放回再跑）**：`PASS seq 1..300 全部受理` 后出现 `FAIL 300 条后 seen_seqs=300 且 seen_order=300（实际 300 / 1）`、`FAIL 第 301 条后窗口仍为 300（实际 301 / 1）`、`FAIL 305 条后窗口=300 且恰保留 6..305` 等 → 断言确实能抓住该 bug（随后已恢复修复版）。注：未加索引保护前旧实现还会在 `seen_order[299]` 越界触发 SCRIPT ERROR，已加 size 保护（现旧实现会干净 FAIL）。
+  写纯核心测试的坑：`process_gesture` 的「每 tick 1 条」依赖服务端主循环每 tick 调 `begin_tick(tick)` 清 `intents_this_tick`；不调则从第 2 条起全部 rateLimited（poc 已按 tick 调 begin_tick）。
+- gdUnit4：`bash tests/integration/run_gdunit4.sh` → `Executed test suites: (3/3)`、`Executed test cases : (16/16)`、`Overall Summary: 16 test cases | 0 errors | 0 failures | 0 flaky | 0 skipped | 0 orphans |`、`rc=0`（test_rng 5、test_step_determinism 3、test_visibility 8）。**tests/unit 三个套件无需任何适配**（原写法 `assert_int(...).is_equal(...)`/`assert_bool(...).is_true()`/`assert_str(...).is_equal(...)` 在 v7.0.0 可用）。`--check-only` 对 `tests/unit/*.gd` 三个文件均 rc=0、0 error（需先 `--editor --quit` 让 `GdUnitTestSuite` 进 class 缓存）。
+  版本取 master(v7.0.0) 而非 v6.2.3：上游 README 兼容表 v6.2.x 仅列到 4.7.1，master(v7.0.0) 列 v4.7/4.7.1/4.8.dev7；实测 4.8.stable 全绿。
+- `bash tests/integration/run_all.sh`（全量，含 e2e+reconnect）：`[ALL] RESULT PASS (all steps green)`，**总耗时 249s**：
+  schema 1s / anomaly 2s / prediction 8s / net 8s / intent_settle 10s / silhouette 11s / visibility 16s / raid_sim 4s / **e2e 152s** / reconnect 37s（`prediction/intent_settle/silhouette/raid_sim` 传 `SKIP_REGRESSION=1` 只跑本体，避免嵌套重复）。
+  `--skip-e2e`：**总耗时 97s**，PASS（只跳过 e2e，reconnect 仍跑）。
+  e2e 在 run_all 中复跑：`[CHECK] SUMMARY pass=99 fail=0`，其中 `8a.A/B 所有 noise kind ∈ NOISE_KINDS（9 类，含 voice）` PASS。
+- 窗口类（不纳入 CI）：vendor gdUnit4 后复跑 `run_graybox_client_smoke.sh` → `[RUNNER] RESULT PASS`（`SHOT rc=0 size=960x540 mean=0.0785 nonblack=1.0000 bytes=51617 phase=active tick=316 torch=true`，客户端 exit 0）；`run_view_poc.sh check` → `RESULT OK (check)`（headless 仅语法门 3 脚本 rc=0/0 error，渲染断言 `UNVERIFIED_HEADLESS`，沿用 §10 窗口 diag 53/53 结论）；`run_view_poc.sh all`（窗口 diag）本轮未复跑。
+- CI 变更未在 GitHub runner 上实跑（本地只做了 YAML 结构查看 + 各命令在本机等价执行）；`addons/gdUnit4` vendor 后 `--editor --quit` 正常（class 缓存新增 205 条 gdUnit4 类）。
+
+**本机环境注记**：git-bash 直接 exec `Godot_v4.8-stable_win64_console.exe` 偶发（可连续多次）`No such file or directory`(rc=127)，而同一时刻 `cmd //c "<exe> --version"` 或一个 `exec "<exe>" "$@"` 的 bash shim 可成功；本轮回归用 `GODOT_BIN=<shim>` 跑（脚本均 `${GODOT_BIN:-…}` 可覆盖），三个 e2e/smoke runner 另有内置 3 次启动重试。CI（Linux）无此问题。
