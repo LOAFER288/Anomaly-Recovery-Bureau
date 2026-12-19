@@ -1,162 +1,193 @@
-# 《异常回收局》技术选型结论
+# 《异常回收局》技术选型结论（D1 已拍板：B 路线）
 
-- 文档状态：初步结论（供主理人汇编与产品负责人拍板）
+- 文档状态：**已按产品负责人 D1 决策修订为 B 路线**（原 A 路线结论作废，A 转为备选/回退方案）
 - 撰写：程基岩（技术负责人 / engineering-lead）
 - 日期：2026-12-19
-- 事实基线：工作区已初始化 Git；Node.js 22.23.4 / npm 10.9.9 / Python 3.13.14 / git 2.55.0 实测可用
-- 版本事实核对时间：2026-12-19（见文末「版本事实与知识缺口」）
+- 决策来源：`docs/DECISIONS.md` D1 —— 产品负责人正式拍板 **B 方案：Godot 4.8 原生**；专家团原建议 A，用户基于**编辑器工作流**与**原生桌面体验**权重改选 B
+- 事实基线：git 2.55.0 / Node.js 22.23.4 / npm 10.9.9 / Python 3.13.14 实测可用；**本机未安装 Godot，凡需运行引擎验证的事实均标注"未实测"**
+- 版本事实核对时间：2026-12-19（见文末 §7，附来源）
 
 ---
 
 ## 1. 一句话结论
 
-**TypeScript 全栈 + Phaser 4 浏览器客户端（后续可套 Tauri 桌面壳）+ Node.js 22/24 LTS 上的 Colyseus 0.18 权威房间服务器 + SQLite/Drizzle 持久化 + Vitest/@colyseus/testing/Playwright 自动化测试；全程 MIT/开源、可自托管，不依赖任何付费服务。**
+**Godot 4.8 原生：客户端用 GDScript（强类型风格）+ Godot 2D 场景/光照管线；服务端用 Godot 4.8 dedicated server 导出（headless + `dedicated_server` feature tag）跑 30Hz 服务端权威模拟；网络用 Godot 内置 `ENetMultiplayerPeer` + `MultiplayerAPI` RPC，房间/大厅/邀请码/重连/逐客户端可见性裁剪自建；跨局持久化用本机 Python 3.13 + sqlite3 旁路服务（事务 + 幂等键）；测试用 gdUnit4 headless + 自建双客户端集成夹具 + 协议 schema 校验脚本。全程开源免费、可自托管，不引入任何付费服务或外部账号。**
 
-一句话理由：这套组合用**同一种语言、同一份共享逻辑**同时覆盖「2D 俯视角开发效率、1–4 人服务端权威联机、独立服务器部署、AI 智能体可编写可调试、无 GUI 自动化测试」五项硬需求，且把「游戏逻辑」和「渲染/传输」彻底解耦，后续换渲染或换部署都可控。
+一句话理由：产品负责人把"编辑器里所见即所得地调场景/光照/剪影"和"原生 PC 桌面体验"放到最高权重，Godot 是唯一同时给出**统一编辑器工作流 + 原生桌面导出 + 同源 dedicated server**的选项；代价是我们必须把 A 路线里 Colyseus 白送的房间、StateView、netcode 与测试闭环自己补上，因此把这些列为阶段③的 P0 技术门，而不是掩盖。
+
+### 1.1 为什么产品负责人选 B（决策事实，不再论证对错）
+
+| 用户权重项 | B 路线的对应优势 |
+|---|---|
+| 编辑器工作流 | 场景树、2D 光照、TileMap、动画、UI 均在编辑器内可视化编辑与预览；异常规则调参不必浏览器热重载链路 |
+| 原生桌面体验 | 单可执行文件、原生窗口/输入/音频、无 WebView 与浏览器沙箱限制；后续 Steam 分发路径短 |
+| 客户端与服务端同源 | 同一引擎、同一门语言共享协议与 step()，不需要 TS/GDScript 双栈 |
+| 成本与可控 | 引擎 MIT 开源、dedicated server 可导出、无 CCU 计费 |
+
+工程侧的保留意见（需正面承担，不许绕过）：A 路线在 **AI 可自验证、无 GUI 测试闭环、框架级 StateView/prediction** 上确实更省事；B 路线把这些变成自研工作。缓解方式是把风险前置到 GDD 阶段③的技术门：可见性裁剪 PoC、headless 双客户端收敛测试、30Hz 固定步长确定性测试三样先过，再进内容生产。
+
+### 1.2 跨引擎必须保留的契约（换引擎不得丢失）
+
+以下七条是玩法/美术/技术三方已定稿的语义，B 路线架构逐条承载，详见 `overview.md` §3.3 与 `protocol.md` §3：
+
+1. L0/L1/L2 = 三档**服务端数据授权**：L0 实体完全不下发；L1 只下发 `SilhouetteStub {id, x, y, silhouetteId, facingBand, identityMark?, band}`；L2 下发完整可观察状态（仍不含异常真实规则）；`band` 由服务端每 tick 计算下发，客户端不得推导。
+2. 灯的真实开关是**服务端权威状态**（敌人感知、镜苔假光源、连锁停电、共生机件、StateView 解锁、反摸黑策略）；可访问性"闪烁可关闭/减弱"只降视觉振幅，闪烁相位不得成为任何机制输入。
+3. `silhouetteId` 是**可变剪影资源键**，不是实体类型 ID：同一实体随权威姿态（站立/倒地/被困）与经校验的手势意图（停/跟我走/危险/我没事/需救援/照这边）切换；`identityMark: 1|2|3|4` 正交叠加；不新增字段、不泄露类型/血量/警觉度；救援与手势机制不降级。
+4. 身份仅 **L2 写入知识条目**；L1 只留"那里有个东西"的位置记忆。
+5. 跨 StateView 的**声音事件通道**只带声学属性（方位、强度、类型、失真度），不带实体身份；音效字幕同等级失真、不给精确坐标（可访问性 ≠ 信息优势）。
+6. **危险红晕只响应已确认威胁**（已受伤/极近距离实体接触），不响应未经确认声源，否则回声罐诱饵被揭穿。
+7. **关键操作服务端权威**：回收/撤离/结算/交易走意图校验 + 状态机 + 冷却/速率 + 幂等键（`sessionId + extractionId`），结算事务化；客户端永不发送结果值。
 
 ---
 
-## 2. 评估维度
-
-按产品负责人列出的因素，落地为以下权重（用于第 4 节矩阵，仅作讨论辅助，不是数学裁决）：
+## 2. 评估维度（保留原维度，按 D1 权重补充两项）
 
 | 维度 | 权重 | 说明 |
 |---|---|---|
+| **编辑器工作流与所见即所得迭代** | 最高（D1 决定项） | 场景/光照/剪影/UI 可视化编辑与预览成本 |
+| **原生桌面体验与 PC 分发** | 最高（D1 决定项） | 原生窗口、输入、音频、单包分发、Steam 路径 |
 | 2D 俯视角开发效率 | 高 | 地图、碰撞、光照、动画、视野遮蔽 |
 | 1–4 人实时联机 + 服务端权威 | 高 | 房间、状态同步、关键操作防作弊 |
-| 独立服务器部署与运维成本 | 高 | 自托管、无 CCU 计费、无 proprietary runtime |
-| AI 智能体可编写与调试 | 高 | 训练数据覆盖度、类型安全、无 GUI 可验证 |
-| 自动化测试能力 | 高 | 单元测试、双客户端同步测试、E2E |
-| 核心逻辑可测试性 | 高 | 逻辑必须能脱离引擎/渲染独立跑 |
+| 独立服务器部署与运维成本 | 高 | 自托管、无 CCU 计费、无专有运行时 |
+| AI 智能体可编写与调试 | 高 | **B 路线为短板**，需靠 headless 测试与 schema 校验补齐 |
+| 自动化测试能力 | 高 | **B 路线为短板**，需下载引擎/CI 夹具 |
+| 核心逻辑可测试性 | 高 | 逻辑必须能脱离渲染独立跑 |
 | 长期扩展与可维护性 | 中 | 数据驱动、模块边界、依赖数量 |
-| 美术音频集成难度 | 中 | 低成本风格化资源、Tiled/贴图/音频 |
-| 个人开发者友好度 | 中 | 学习曲线、工具链复杂度 |
-| 客户端桌面分发 | 中 | PC 优先，但不应阻塞 MVP |
+| 美术音频集成难度 | 中 | 低成本风格化资源、TileMap/贴图/音频 |
 
 ---
 
-## 3. 逐项选型结论
+## 3. 逐项选型结论（B 路线）
 
 ### 3.1 引擎 / 运行时
 
-**结论：Phaser 4.3.x（浏览器 WebGL 运行时），客户端先做 Web 版；桌面版后续用 Tauri 2 包壳。渲染层做薄适配，允许回退 Phaser 3.90 或替换渲染器。**
+**结论：Godot 4.8 stable（2026-12-10 发布）。客户端与服务端均为 Godot 4.8；服务端以 dedicated server 模式导出，在 Linux x86_64 headless 运行。**
 
 选择理由：
-- 2D 俯视角是 Phaser 的一等公民：Tilemap、Arcade/Matter 物理、相机、输入、场景管理开箱即用，低成本风格化美术用程序化图形 + 少量贴图就能出效果。
-- 恐怖氛围关键能力在 Phaser 4 已补齐：统一 Filter 系统、动态光照 `setLighting(true)`、自阴影、法线贴图、噪声/渐变对象、GPU 批量渲染（据 2026-05 官方对比文章与 4.3.0 发布说明）。视野限制、手电筒、电子设备受光影响都可直接表达。
-- 浏览器运行时让 AI 智能体能「写代码 → 起服务 → Playwright 双开浏览器 → 截图/断言」，端到端自验证闭环最短；这是选它而非原生引擎的核心理由。
-- 不买引擎、不装 GUI 编辑器即可开发，符合个人开发者与低成本要求。
+- 2D 是一等公民：Node2D/CanvasItem、TileMap、Light2D + LightOccluder2D/OccluderPolygon2D、SubViewport 离屏合成、AnimationPlayer、Control UI 都在编辑器内可调，直接支撑美术侧的场景/光照工作流。
+- 官方 dedicated server 导出：导出预设选 "Export as dedicated server" 会**自动添加 `dedicated_server` feature tag**，并可把纹理/材质 Strip Visuals 或 Remove 以缩小 PCK；Godot 4.0 起任意二进制可用 `--headless`，服务端推荐用导出模板而非编辑器二进制（来源：Godot 官方导出文档，见 §7）。服务端无需 GPU/显示器。
+- 同源部署：同一份 `res://game/shared/` 脚本被客户端与服务端打包，协议与 `step()` 只有一份事实来源。
+- 零费用、无专有 runtime、无账号绑定。
 
-主要替代方案与为什么不选：
-- **Godot 4.8（GDScript 或 C#）**：2D 编辑器工作流与场景系统确实更强，也能导出 dedicated server（headless + `dedicated_server` feature tag）。不选的首要原因是**测试与 AI 调试闭环更重**：单元测试需引擎运行时/社区框架，CI 要下载导出模板，AI 在无 GUI 环境难以快速验证；其次是 Colyseus 的 Godot SDK 成熟度低于 TypeScript SDK（0.18 中 Godot 相关集成仍标注 beta），跨语言还要重复定义协议类型。若产品负责人更看重编辑器工作流，这是可行的 Plan B，见第 4 节。
-- **Unity 6 + Netcode/Fish-Net**：C# 生态与 2D 工具成熟，但体积、许可与版本碎片、CI 复杂度、付费组件诱惑都更高；对项目规模属于过度工程。
-- **Unreal 5**：为 3D 设计，2D 与 1–4 人小房间场景严重不划算，直接排除。
+替代方案与为什么不选：
+- **A：TypeScript + Phaser 4 + Colyseus 0.18（备选/回退）**：测试闭环与框架能力仍是最优；但编辑器可视化与原生桌面体验弱于 B，已被 D1 否决。保留为"若阶段③可见性裁剪/测试门连续失败"的回退路线，回退成本主要在网络层与客户端渲染层，共享规则层可概念复用但不能直接搬。
+- **Unity 6 + Netcode/Fish-Net**：C# 工具链成熟，但体积、许可与版本碎片更重，属过度工程。
+- **Unreal 5**：为 3D 设计，对 2D 小房间项目严重不划算，排除。
 
-风险与缓解：Phaser 4 发布于 2026-04，比 Phaser 3 年轻。缓解方式是**只使用 Sprite / Text / Tilemap / Camera / Arcade Physics 等稳定子集**，渲染与游戏逻辑隔离；若遇到阻塞，降到 Phaser 3.90（3D 光照相关表现改由着色器/简单遮罩替代）成本可控。此子决策为低风险可逆。
+风险与缓解：Godot 4.8 刚发布（2026-12-10），本机未安装、未跑过任何场景；所有"能跑"的判断必须等安装后由 PoC 证实。缓解：钉死 4.8 stable，建立 `docs/engine-reference/godot/VERSION.md` 记录已验证 API 片段；不跨小版本升级；在阶段③先只做最小原型。**此项为 D1 已定，不可逆；后续风险只能通过技术门缓解，不能再改回讨论选型。**
 
 ### 3.2 编程语言
 
-**结论：TypeScript（strict 模式，ESM），客户端/服务端/共享逻辑统一。**
+**结论：GDScript（强类型写法：显式类型标注、`@export` 配置、禁用动态 `Variant` 传递协议字段）为主。C# 不作为 MVP 语言，保留为未来可选。**
 
 选择理由：
-- **同一份类型定义贯穿协议**：`src/shared` 输出的 schema 与 `step()` 函数被服务端和客户端同时 import，杜绝「两边各写一遍状态机导致不一致」——这是多人同步正确性的根本保障，也是 AI 智能体最容易写对的结构。
-- AI 智能体对 TS/JS 的代码生成、静态检查、错误信息理解能力显著优于小众语言；`tsc --noEmit` 就是第一道自动化质量门。
-- 核心规则可写成**纯函数**（无 DOM / 无 Node API），直接进入 Vitest 做确定性测试，无需启动引擎或服务器。
-- 生态与文档完善，招人/交接成本低。
+- C# 在 Godot 4.2 起**仅支持桌面与移动端**（godotengine.org 首页 features 明示），若 D2 未来要求 Web 客户端，C# 直接出局；GDScript 无此限制。
+- 服务端用 dedicated server 导出时不必引入 .NET SDK 8+ 与 mono 版导出模板，运维面更小。
+- Colyseus Godot GDExtension **明确不支持 Godot Mono**（官方文档），若未来临时接回 Colyseus SDK，GDScript 是唯一可行语言。
+- AI 智能体对 GDScript 的训练数据覆盖度高于 C#/Godot 组合；gdUnit4 同时支持 GDScript 与 C# 测试。
 
-主要替代方案与为什么不选：
-- **GDScript**：语法简单但与引擎强绑定，脱离引擎的纯逻辑测试与类型检查能力弱；协议类型需在 Godot 侧重写一遍。不选。
-- **C#（Unity 或 Godot .NET）**：类型与工具链好，AI 掌握度也不错，但会引入两套构建环境（游戏 + 服务器）和 .NET 运行时/导出模板，且服务端生态不如 Node 直连。作为 Godot/Unity Plan B 的语言选项保留。
-- **纯 JavaScript**：可行但放弃类型安全，会直接削弱防作弊校验与协议演进的可靠性。不选。
+必须承认的短板与对策：
+- 没有 `tsc --noEmit` 那种跨文件类型门。对策：CI 用 `godot --headless --script <file> --check-only` 做**逐脚本语法解析**（官方命令行文档确认 `--check-only` 需与 `--script` 同用，一次一个脚本），配合 `gdformat`/`gdlint`（pip `gdtoolkit`，待核实版本）做风格检查。
+- 协议类型一致性不能靠编译器。对策：把协议字段白名单放进 `game/shared/protocol_schema.gd`（纯数据），CI 跑 `tools/ci/schema_validate.py` 校验消息字段、剪影资源键注册表和 `band` 取值，任何未登记字段即失败。
+- 共享层不能是 `Resource` 对象直接复制：Godot 的 `MultiplayerSynchronizer` **不支持 Object 类型属性（如 Resource）同步**，实例 ID/RID 也不可同步（官方文档）。对策：共享规则用纯 Dictionary/Array + 静态函数，异常定义以 JSON/字典数据加载，永不进网络复制字段。
+
+替代方案：**C#（Godot .NET）**——强类型、IDE 体验好、可用 gdUnit4Net/VSTest；但引入 .NET 8 SDK、mono 导出模板、Web 不支持、SDK 不兼容，MVP 不选。**纯 GDScript 弱类型写法**——禁止，协议漂移风险不可接受。
 
 ### 3.3 网络框架 / 传输层
 
-**结论：Colyseus 0.18（MIT）+ WebSocket（ws）；房间制权威服务器，30 Hz 固定步长；使用其 `defineInput()`、`setFixedTimestep()`、`Predict`/reconciliation、`allowRewindState()` 等 0.18 原生能力。**
+**结论：Godot 内置高层多人 API：`ENetMultiplayerPeer`（UDP，PC 端）+ `MultiplayerAPI`/`SceneMultiplayer` 的 `@rpc` / `rpc_id()` / `MultiplayerSynchronizer`；房间、大厅、邀请码、重连、逐客户端可见性裁剪全部自建。不采用 Colyseus Godot SDK。**
 
-选择理由：
-- **房间/匹配/状态增量同步开箱即用**：`Room`、`onJoin/onLeave/onDispose`、`schema()` 二进制增量补丁、`StateView` 可见性裁剪，正好对应「1–4 人小队进入一张异常区域」的产品形态。
-- **服务端权威是框架默认模型**：客户端只发输入与意图，服务端运行模拟；`defineInput` 可对输入做 clamp/sanitize，从机制上堵掉「修改客户端瞬移/自造物品」。
-- **0.18 内置 netcode**：客户端预测、和解、远端插值、延迟补偿由框架驱动，我们只需提供确定性 `step()`；这比自己写快照/回滚省下大量高风险代码。
-- 标准 Node.js 应用，无专有运行时，可部署到任意 VPS / 容器；框架 MIT 免费、无 CCU 计费。
-- `@colyseus/testing` 可在无浏览器情况下验证「两个客户端是否真的看到彼此」，直接满足「多人状态同步验证机制」的硬性要求。
-- 官方为 AI 智能体提供 skill（`npx skills add colyseus/skill`）与 `llms.txt`，可把 API 版本钉在仓库里，缓解 AI 用旧 API 写错代码的问题。
+已核实可用的原生能力（来源见 §7）：
+- `ENetMultiplayerPeer.new()` → `create_server(port, max_clients)` / `create_client(address, port)` → `multiplayer.multiplayer_peer = peer`；服务端 peer ID 恒为 1，客户端为随机正整数；`peer_connected` / `peer_disconnected` / `connected_to_server` / `connection_failed` / `server_disconnected` 信号。
+- `@rpc(...)` 注解（`"any_peer"` / `"authority"` / `"call_local"` / `"call_remote"` / `"reliable"` / `"unreliable_ordered"` 等）、`rpc()` / `rpc_id(peer_id, ...)`；`multiplayer.get_remote_sender_id()` 用于服务端识别真实发送者。
+- `MultiplayerSynchronizer`：**`public_visibility`、`set_visibility_for(peer, visible)`、`add_visibility_filter(Callable)`、`update_visibility(for_peer=0)`、`visibility_update_mode`**；`MultiplayerSpawner` 会按 synchronizer 可见性生成/消失节点（官方文档）——这正是自建三档裁剪的关键抓手，详见 `overview.md` §3.3。
+- `SceneMultiplayer` 有认证钩子（`send_auth` / `complete_auth` / `peer_authenticating` / `peer_authentication_failed`）与 `send_bytes(bytes, id, mode, channel)`、`server_relay` 开关（官方文档 4.4/4.5）——用于握手与定向下发；4.8 精确时序待核实。
+- 若未来必须支持浏览器：`WebSocketMultiplayerPeer.create_server(port, bind_address, tls_options)` / `create_client(url, tls_options)` 在 **4.8 类参考中已存在**；Web 导出不能跑 ENet/UDP，只能走 WebSocket 或 WebRTC。
 
-主要替代方案与为什么不选：
-- **Socket.IO 自研权威服务器**：灵活但房间、状态 diff、预测、和解、重连全部自己写；对 1–4 人实时动作游戏是高风险重复造轮子。仅作为极端依赖失效时的后备。
-- **Nakama**：开源、可扩展，但引入 Go 服务与额外运维面，学习曲线更陡。不选。
-- **Photon / Fusion / 托管实时服务**：成熟但按 CCU 计费、供应商锁定、需要外部账号，与「低成本 + 自托管」冲突。不选；若未来产品负责人要求商业化托管，属重大决策需另行拍板。
-- **Godot 内置 ENet 高层多人 API**：若走 Godot 路线它是自然选择，且服务端权威可做；但与 TS 客户端路线不兼容，且房间/大厅/重连需自建。见第 4 节 Plan B。
+**是否使用 Colyseus Godot SDK？结论：不使用。** 理由：
+1. 官方明确标注 **GDExtension 处于 beta，可能不稳定；Native SDK 仍在开发中，预期有破坏性变更；不支持 Godot Mono**（docs.colyseus.io/getting-started/godot）。
+2. 它只解决"Godot 客户端连 Colyseus Node 服务器"，服务端仍是 Node.js；采用它等于把 A 路线的服务端搬回来，与 D1 的"Godot 原生 + Godot dedicated server 权威"相冲突。
+3. 它会引入一个体积约 91.5 MB 的 addon（v0.18.9 release asset）与又一套 beta API 知识缺口。
+4. 我们不能把 StateView 的保密职责交给一个 beta 客户端 SDK——L0 不下发必须由我们自己的权威服务端保证并可测试。
 
-风险与缓解：0.18 是 1.0 前的最后一个大版本（2026-08 发布），API 新，模型训练数据里旧 API 很多。缓解：仓库内固定 `colyseus@0.18.x`、把官方 `llms.txt`/skill 放进 `docs/engine-reference/colyseus/`，写我们自己的薄封装 `src/shared/netcode.ts`，所有协议调用集中，升级时只改一处。
+替代方案与为什么不选：
+- **Socket.IO / Nakama / Photon**：分别意味着自研全套 netcode、引入 Go 服务、CCU 计费与外部账号；与低成本自托管冲突。
+- **Godot WebRTC**：适合 P2P，不适合服务端权威；排除。
+- **WebSocket 作为唯一传输（跨平台统一）**：可行且能同时覆盖 Web，但 TCP 队头阻塞对 30Hz 动作同步不如 ENet。**作为 D2 若要求 Web 时的备选**，见 §6 新增决策项。
+
+风险与缓解：房间/匹配/重连/预测/和解/延迟补偿全部自研，是 B 路线最大的工程量与 bug 来源。缓解：把网络层收敛到 `game/server/net/` 与 `game/client/net/` 两个目录，对外只暴露 `submit_input()` / `send_intent()` / `on_state()` 三个接口；传输层用 `NetTransport` 抽象以便换成 WebSocket 或（极端情况）Colyseus；阶段③必须先过 headless 双客户端收敛测试。另：**ENet 无内建加密**，认证令牌与协议数据不得明文依赖 UDP 隔离，公开部署时需评估 DTLS/应用层方案（待核实）。
 
 ### 3.4 服务端部署形态
 
-**结论：单进程 Node.js 权威服务器 + Colyseus Rooms，WebSocket 传输；Docker Compose 一键起；前置 Caddy/nginx 做 TLS 反向代理；MVP 单机单进程，按房间实例横向扩展留接口。**
+**结论：单进程 Godot 4.8 dedicated server（Linux x86_64，headless），单个 UDP 端口承载大厅 + 逻辑房间；同机 Python 持久化旁路（仅 loopback）；前置防火墙只放行该 UDP 端口。若启用 Web 传输，另加一个 TLS 反向代理（Caddy）承载 wss。**
 
 选择理由：
-- 1–4 人小房间、非 MMO，单进程足够承载早期规模，避免微服务/消息队列等过度工程。
-- 自托管 VPS（约 5–10 美元/月量级，仅公开测试时才需要）或现有机器即可；本地开发用 `localhost:2567` 零成本。
-- 无专有运行时、无强制云账号；断网/停服后玩家数据仍在自己的 SQLite 文件里。
-- 房间生命周期由 Colyseus 管理，空房间自动回收，运维心智负担低。
+- 1–4 人小房间，单进程足够；逻辑房间用 peer→room 映射隔离，避免每房间一端口的防火墙与端口管理成本（备选方案：每房间独立 UDP 端口，隔离更好但运维更重，MVP 不选）。
+- `dedicated_server` 导出会剥离视觉资源、强制 headless，适合无 GPU VPS。
+- 无专有账号、无 CCU 计费；公开测试时约 5–10 美元/月 VPS 量级（仅届时）。
 
-主要替代方案与为什么不选：
-- **Colyseus Cloud（约 15 美元/月起，32 节点）**：省运维但引入付费服务与外部账号，且 MVP 阶段用不上全球节点。**当前不选**；如未来要公开运营且团队无力运维，再请产品负责人拍板。
-- **Kubernetes / Serverless**：对 1–4 人房间是明显过度工程，冷启动与长连接不友好。不选。
-- **P2P / 房主权威**：部署最便宜，但房主作弊、掉线即散局、无法做可靠的成长存档，与「服务端权威」硬要求冲突。不选。
+风险与缓解：headless 进程无画面，诊断只能靠日志/遥测；Godot 版本必须与客户端完全一致；UDP 端口在 NAT 后需端口转发。缓解：启动即打印版本/feature tag/端口；健康检查走本地 loopback 端口；部署脚本校验客户端与服务端 `version.gd` 一致；日志不记录令牌。
 
 ### 3.5 数据库 / 持久化
 
-**结论：MVP 用 SQLite（WAL 模式）+ Drizzle ORM，文件放在单一明确数据目录并纳入备份；房间内瞬时状态只存内存；未来可平移到 PostgreSQL（同一套 Drizzle schema）。**
+**结论：跨局持久化（账号匿名 ID、库存、知识解锁、结算流水、审计）由本机 Python 3.13 标准库 `sqlite3` 旁路服务提供，Godot 服务端通过 loopback HTTP 调用；SQLite WAL + 事务 + 唯一约束 `sessionId + extractionId` 保证幂等。局内瞬时状态只存 Godot 服务端内存。**
 
 选择理由：
-- 需要持久化的是**账号、装备/库存、成长进度、结算流水、反作弊审计**，都是低频写入；SQLite 完全够用，零额外服务、零费用。
-- Drizzle 让 SQLite → PostgreSQL 的迁移成本可控，避免一开始上 Postgres 带来的运维负担。
-- 结算用**事务 + 幂等键**（`sessionId + extractionId`）写入，断线重连不会重复发奖。
+- Godot 4.8 **没有官方 SQLite 绑定**；为了让事务与幂等落在可靠的数据库层而不是自研文件锁，引入一个约百行的本机旁路进程比装 GDExtension 风险更低，且 Python 3.13.14 已实测可用。
+- 引擎侧的职责保持纯粹：Godot 只做权威模拟与分发，持久化是基础设施侧车。
+- 与 A 路线的 SQLite/Drizzle 思路一致，事务语义与幂等键不变。
 
-主要替代方案与为什么不选：
-- **PostgreSQL（自建或托管）**：并发与备份更强，但 MVP 阶段多一个服务要维护；列为扩展路径而非起点。
-- **纯 JSON 文件**：最短路径，但并发写入/事务/查询都会变成自研 bug 温床。不选。
-- **@colyseus/database（0.18 新增，Drizzle + SQLite/Postgres）**：与本项目思路一致，**可作为后续选项**；MVP 先用更薄的自有持久化层，减少新 API 面。
+替代方案：
+- **GDExtension SQLite 绑定**：少一个进程，但新增 C++ 扩展与版本兼容风险，**待核实**后再考虑。
+- **保留 Node.js + Drizzle（A 路线组件）**：可行，但违背"减少技术栈数量"的初衷；作为回退选项记录。
+- **纯 JSON 文件**：事务/并发/恢复全靠自研，拒绝。
+
+明确边界：这是**低风险可逆的技术子决策**（专家团自行决定并记录），不是引入付费或外部服务；但因为它让部署从 1 个进程变成 2 个，需在 handoff 中让产品负责人知悉。
 
 ### 3.6 测试框架
 
-**结论：Vitest（单元/纯逻辑）+ @colyseus/testing（房间集成、双客户端同步）+ Playwright（浏览器 E2E、可双开标签页模拟两人）+ tsc --noEmit（类型门）；GitHub Actions 免费额度跑 CI。**
+**结论：gdUnit4 v6.2.3 为主单测框架（支持 GDScript、CI 命令行、JUnit XML、headless）；自建 headless 双客户端集成夹具（1 个 dedicated server + 2 个脚本化客户端进程）；`tools/ci/schema_validate.py` 做协议/剪影注册表校验；`godot --headless --script X --check-only` 做逐脚本语法门。**
 
-选择理由：
-- Vitest 与 Vite/TS 原生契合，纯函数规则（异常行为、经济结算、AI 决策输入）无需引擎即可测。
-- `@colyseus/testing` 提供 `waitForNextTimestep()` 等工具，可写「两名客户端加入 → 移动 → 断言彼此状态一致 → 一人断线 → 断言清理」的确定性同步测试，直接对应 AGENTS.md 的强制要求。
-- Playwright 能真实起两个浏览器上下文，验证客户端预测/插值/UI 与服务器状态的最终一致，并留截图证据。
-- 全链路无 GUI、无付费服务，AI 智能体可独立完成「写测试 → 跑测试 → 看失败 → 修」。
+已核实：gdUnit4 v6.2.3 发布于 2026-11-01（GitHub releases），其 CI 已在 Godot 4.8.dev7 上升级验证；v6.2.0 资产库说明支持命令行运行、HTML/JUnit 报告、GDScript 与 C#。GUT 9.6.1（2026-07-09）明确**要求 Godot 4.6**，在 4.8 上的兼容性**待核实**，列为备选。
 
-主要替代方案与为什么不选：
-- **Jest**：生态老牌，但对 ESM/TS 配置更繁琐，与 Vite 项目重复配置。不选。
-- **只做手工联机测试**：无法覆盖同步边界，且无法作为 AI 交付的证据。不选。
+三层测试分工：
+| 层 | 覆盖 | 自动化程度 |
+|---|---|---|
+| 单元（gdUnit4） | 异常规则、结算幂等、seeded RNG、确定性 `step()`、可见性 band 计算纯函数 | 可自动化（装好 Godot 后） |
+| 集成（自建 headless 夹具） | 两/四客户端加入、输入下发、状态收敛、L0 实体不下发、越权意图被拒、断线重连 | 可自动化（需 Godot 二进制 + 端口隔离） |
+| E2E / 视觉 | 真实窗口、光照遮罩、剪影手势可辨识度、性能采样 | **当前本机无法验证**（无 Godot、无 GUI/渲染证据），须在有显示环境实测并留截图 |
 
-### 3.7 客户端分发（附加决策）
+AI 无 GUI 自验证闭环：`gdUnit4 headless` + `schema_validate.py` + `--check-only` + 集成夹具的 stdout/JUnit 断言。这比 A 路线的 `tsc + Vitest + Playwright` 重，但能覆盖"核心逻辑正确"与"同步收敛"这两条硬要求；视觉与手感必须人工/真实环境验证，不许用代码存在冒充。
 
-**结论：MVP 交付浏览器 URL（同域静态资源由 Nginx/Caddy 或 Node 静态服务提供）；PC 桌面壳用 Tauri 2（MIT/Apache-2.0，利用系统 WebView，包体小、无 Chromium 捆绑）作为后续阶段。**
+### 3.7 客户端分发（D2 关联）
 
-替代方案：**Electron** 打包更省心但体积大、资源占用高；**原生 Godot 导出**单文件体验最好但属于换引擎路线。此项低风险可逆，不影响核心架构。
+**结论：MVP 交付 PC 原生可执行文件（Windows 优先，Linux 次之）；Godot Web 导出不在 MVP 范围内。**
+
+关键事实：**ENet 走 UDP，浏览器不暴露原生 UDP，Web 导出无法连接 ENet 服务器**；若 D2 拍板要 Web，必须新增 `WebSocketMultiplayerPeer` 传输通道并做额外 PoC（该 API 在 4.8 类参考中已确认存在）。这构成 D2 的重新评估项，见 §6。
 
 ---
 
 ## 4. 候选方案对比矩阵（1–5 分，越高越好）
 
-| 维度 | A. TS + Phaser 4 + Colyseus（推荐） | B. Godot 4.8 + 内置多人 API | C. Unity 6 + Netcode/Fish-Net |
-|---|---|---|---|
-| 2D 俯视角开发效率 | 4 | 5 | 4 |
-| 1–4 人联机 + 服务端权威 | 5（框架即权威） | 4（需自建房间/大厅） | 4 |
-| 部署与运维成本 | 5（Node 自托管） | 4（headless 导出可行） | 3（构建/许可更重） |
-| AI 可编写与调试 | 5（单语言、无 GUI 验证） | 3 | 3 |
-| 自动化测试能力 | 5 | 3 | 3 |
-| 核心逻辑可测试性 | 5（纯函数共享） | 3 | 3 |
-| 长期扩展与维护 | 4 | 4 | 3 |
-| 美术音频集成 | 4 | 5 | 5 |
-| 个人开发者友好 | 5 | 4 | 3 |
-| 桌面分发体验 | 3（需 Tauri 壳） | 5 | 5 |
-| **合计** | **45 / 50** | **36 / 50** | **33 / 50** |
+保留原矩阵并补两项 D1 权重维度；分数按 B 路线重估（自建可见性/测试闭环给 B 扣分，编辑器与桌面体验给 B 加分）：
 
-矩阵不是数学证明：若产品负责人把「编辑器工作流 / 原生桌面体验」权重提到最高，B 方案会反超。我的专业判断是：本项目最大风险不是画面，而是**多人同步正确性与异常规则的复杂度**，因此优先选可测试、可自验证的 A 方案。
+| 维度 | A. TS + Phaser 4 + Colyseus 0.18（备选） | **B. Godot 4.8 原生（D1 已选）** | C. Unity 6 + Netcode/Fish-Net |
+|---|---|---|---|
+| 2D 俯视角开发效率 | 4 | **5** | 4 |
+| 1–4 人联机 + 服务端权威 | 5（框架即权威） | **4（权威自建，可见性自建）** | 4 |
+| 部署与运维成本 | 5（Node 自托管） | **4（headless 导出 + 侧车）** | 3 |
+| AI 可编写与调试 | 5（单语言、无 GUI 验证） | **3（依赖 headless 夹具补齐）** | 3 |
+| 自动化测试能力 | 5 | **3（引擎依赖重）** | 3 |
+| 核心逻辑可测试性 | 5（纯函数共享） | **3（需 gdUnit4 + 纯字典层）** | 3 |
+| 长期扩展与维护 | 4 | **4** | 3 |
+| 美术音频集成 | 4 | **5** | 5 |
+| 个人开发者友好 | 5 | **4** | 3 |
+| 桌面分发体验 | 3（需 Tauri 壳） | **5（原生）** | 5 |
+| **编辑器工作流（D1 权重）** | 3 | **5** | 5 |
+| **原生 PC 体验（D1 权重）** | 3 | **5** | 5 |
+| **合计（原始分）** | **51 / 60** | **50 / 60** | **46 / 60** |
+
+矩阵不是数学裁决：按未加权的原始分，A 仍以 1 分略高于 B——这正说明工程侧对"B 的测试闭环与同步正确性更重"的保留意见有依据。D1 之所以选 B，是因为产品负责人把**编辑器工作流**与**原生 PC 体验**两项定为最高权重，而 B 在这两项均为满分、A 均为 3 分；按该权重加权后 B 反超。这不是推翻工程判断，而是把 A 路线的优势转化为 B 路线必须承担的 P0 技术门：可见性裁剪 PoC、headless 双客户端收敛、30Hz 确定性三样**先过再扩内容**，否则 B 的编辑器优势会被返工吃掉。
 
 ---
 
@@ -164,16 +195,17 @@
 
 | 项目 | 方案 | 费用 |
 |---|---|---|
-| 引擎/框架 | Phaser 4、Colyseus、Tauri、Drizzle | 0（MIT / Apache-2.0） |
-| 语言与运行时 | TypeScript、Node.js 22/24 LTS | 0 |
+| 引擎 | Godot 4.8（MIT） | 0 |
+| 语言/运行时 | GDScript（引擎内置）、Python 3.13 标准库 | 0 |
+| 网络 | Godot 内置 ENet/WebSocket peer | 0 |
+| 测试 | gdUnit4（MIT）、自建夹具、Python 校验脚本 | 0 |
 | 数据库 | SQLite（本地文件） | 0 |
-| 测试 | Vitest、@colyseus/testing、Playwright | 0 |
-| CI | GitHub Actions 免费额度 | 0（MVP 阶段） |
-| TLS | Let's Encrypt + Caddy 自动证书 | 0 |
-| 服务器 | 可选自托管 VPS；本地开发零成本 | 公开测试后约 5–10 美元/月量级 |
-| 明确不选 | Photon 等 CCU 计费服务、Colyseus Cloud、付费 CI/托管 DB | 避免 |
+| CI | GitHub Actions 免费额度（需下载 Godot 编辑器/导出模板，流量成本注意） | 0（MVP 量级） |
+| TLS | 仅 Web 通道需要：Let's Encrypt + Caddy | 0 |
+| 服务器 | 公开测试时约 5–10 美元/月 VPS 量级；本地开发 0 | 可选 |
+| 明确不选 | Photon/Colyseus Cloud/付费 CI/托管 DB/外部账号 | 避免 |
 
-运维最小集：一个 Node 进程 + 一个 SQLite 文件 + 一个反向代理 + 每日备份 + 健康检查端点。**不引入外部账号体系**（早期用房间昵称 + 服务器生成匿名 token），避免隐私与合规负担。
+运维最小集：1 个 Godot headless 进程 + 1 个 Python loopback 持久化进程 + 1 个 SQLite 文件 + 每日备份 + 健康检查 + 版本一致性检查。**不引入外部账号体系**（早期房间昵称 + 服务端签发匿名 token）。
 
 ---
 
@@ -181,38 +213,49 @@
 
 ### 6.1 低风险可逆——专家团自行决定并记录
 
-1. Phaser 4.x 与具体小版本（可在适配层后回退 3.90）。
-2. Tauri 2 与 Electron 的选择；甚至 MVP 只做 Web 版。
-3. SQLite/Drizzle 的具体驱动与迁移工具。
-4. Vitest/Playwright 配置与 CI 脚本。
-5. 目录结构、命名规范、测试分层。
-6. 房间参数（tick rate 30Hz、插值缓冲 100ms、最大 4 人）。
-7. 薄封装层内部的 API 组织方式。
+1. GDScript 强类型写法与 `gdtoolkit` 风格配置（回退：调整 CI 检查项）。
+2. `NetTransport` 抽象与 ENet/WebSocket 通道实现（回退：换传输不改玩法层）。
+3. Python sqlite3 旁路服务的接口形态（回退：换 GDExtension 或 Node/Drizzle）。
+4. gdUnit4 版本与 CI 夹具脚本、目录结构、参数起点。
+5. 房间参数（30Hz、插值 100ms、最大 4 人、实体上限 200）。
+6. 剪影资源键注册表的短字符串命名（纳入协议版本）。
 
-### 6.2 重大决策——需产品负责人拍板
+### 6.2 重大决策——需产品负责人拍板 / 知悉
 
-| 编号 | 决策 | 为什么重大 | 建议选项 |
+| 编号 | 决策 | 状态 | 说明 |
 |---|---|---|---|
-| D1 | **整体技术路线**：A（TS/Phaser/Colyseus）vs B（Godot 4 原生） | 换路线几乎等于重写客户端与网络层，不可逆 | 选 A；B 为备选 |
-| D2 | **客户端分发形态**：仅浏览器 URL / Tauri 桌面安装包 / 两者都要 | 影响玩家获取方式、品牌与后续 Steam 计划 | 先 Web，后 Tauri（不阻塞 D1） |
-| D3 | **是否引入付费托管或外部账号**：Colyseus Cloud、Photon、Steam/EOS 登录 | 产生持续费用、外部账号与合规义务 | 当前全部不引入 |
-| D4 | **正式上线时的服务器所在地、数据留存与备份责任人** | 涉及真实玩家数据与隐私 | 上线前单独评审 |
-
-> 注：D2/D3 在 MVP 阶段可用默认项推进，不阻塞开发；但一旦要「公开试玩/上线」就必须先拍板（AGENTS.md 第 6 节）。
+| **D1** | 整体技术路线 | **✅ 已决策：B（Godot 4.8 原生）**，2026-12-19 | 本文即按此修订；A 转备选 |
+| **D2'** | **客户端分发形态需重新评估**：B 路线下 ENet 不支持浏览器；MVP 按 PC 原生推进，若要 Web 必须新增 WebSocket 通道并做 PoC | **待拍板（不阻塞 PC MVP）** | 这是 D1 带来的新约束，不是推翻 D1；请在公开试玩前明确 |
+| D3 | 是否引入付费托管或外部账号（Colyseus Cloud / Photon / Steam/EOS 登录） | 待拍板，MVP 不引入 | 当前全部不引入 |
+| D4 | 正式上线时服务器所在地、数据留存与备份责任人 | 上线前评审 | 真实玩家数据与隐私 |
+| — | **知悉项**：持久化采用 Python sqlite3 旁路进程，部署从 1 进程变 2 进程；无费用、无账号、可回退 | 专家团决定，已记录 | 见 §3.5 |
 
 ---
 
 ## 7. 版本事实与知识缺口
 
-核对时间 2026-12-19：
+### 7.1 已核实（核对时间 2026-12-19，附来源）
 
-- Phaser 4.0.0 发布于 2026-04-10，4.3.0 发布于 2026-12-10；Phaser 3 最新为 3.90.0（2025-05-23）。来源：phaser.io 下载档案与官方对比文章。
-- Colyseus 0.18 发布于 2026-08；包含内置预测/延迟补偿、`defineInput`、`setFixedTimestep`、`allowRewindState`、Schema 5.0、`@colyseus/database`、`@colyseus/testing`。MIT，自托管免费；Colyseus Cloud 可选约 15 美元/月。来源：colyseus.io 与 docs.colyseus.io/netcode。
-- Godot 最新稳定版 4.8（2026-12-10）；支持 dedicated server 导出与 headless 运行。来源：godotengine.org 及官方导出文档摘录。
-- Tauri 2.13.x 为当前稳定线（2026-12）；Windows 需要 WebView2 与 MSVC 构建工具。来源：v2.tauri.app 发布页。
-- Node.js：环境实测 v22.23.4（Maintenance LTS，EOL 2027-04-30）；当前 Active LTS 为 v26「Lithium」。生产建议随 LTS 升级，package.json 约束 `>=22`，CI 至少覆盖 22 与 26。
+- **Godot 4.8 为当前稳定版，2026-12-10 发布**。来源：godotengine.org 首页 "Latest releases / Godot 4.8 – Putting all the pieces together — 10 December 2026"。
+- **dedicated server 导出**：导出预设选 "Export as dedicated server" 时自动添加 `dedicated_server` feature tag；可用 Strip Visuals / Keep / Remove 处理资源；Godot 4.0 起任意二进制支持 `--headless`；推荐用导出模板而非编辑器二进制跑服务器。来源：docs.godotengine.org/en/4.5/tutorials/export/exporting_for_dedicated_servers.html（4.x 中文页同述）。
+- **高层多人 API**：`ENetMultiplayerPeer.create_server(port, max_clients)` / `create_client(address, port)`、`multiplayer.multiplayer_peer`、server ID = 1、`@rpc`、`rpc()` / `rpc_id()`、`peer_connected` 等信号。来源：docs.godotengine.org/zh-tw/4.3/tutorials/networking/high_level_multiplayer.html。
+- **`MultiplayerSynchronizer` 逐 peer 可见性**：`public_visibility`、`set_visibility_for(peer, visible)`、`add_visibility_filter(Callable)`、`update_visibility(for_peer=0)`、`visibility_update_mode`；`MultiplayerSpawner` 按 synchronizer 可见性处理节点；Object/Resource 类型属性不支持同步。来源：docs.godotengine.org/en/stable（及 4.2/4.3/4.x）classes/class_multiplayersynchronizer.html。
+- **`SceneMultiplayer`**：认证钩子 `send_auth` / `complete_auth` / `peer_authenticating` / `peer_authentication_failed`、`send_bytes(bytes, id, mode, channel)`、`server_relay`。来源：docs.godotengine.org/zh-cn/4.4~4.5/classes/class_scenemultiplayer.html。
+- **`WebSocketMultiplayerPeer`（4.8 类参考）**：`create_client(url, tls_client_options=null)`、`create_server(port, bind_address="*", tls_server_options=null)`。来源：docs.godotengine.org/en/4.8/classes/class_websocketmultiplayerpeer.html。
+- **Web 导出不能跑 ENet/UDP**：浏览器不暴露原生 UDP，需 WebSocket/WebRTC。来源：docs.godotengine.org/zh_TW/4.x/tutorials/networking/high_level_multiplayer.html（高层 API 使用 UDP）与浏览器能力事实；另有第三方综述佐证。
+- **C# 平台限制**：Godot 4.2 起 C# 仅桌面与移动平台可用（Web 不支持）。来源：godotengine.org 首页 features#script。
+- **gdUnit4 v6.2.3** 发布于 2026-11-01；支持 CI 命令行、JUnit XML；其 CI 已升级到 Godot 4.8.dev7。来源：github.com/MikeSchulze/gdUnit4/releases。**GUT 9.6.1** 要求 Godot 4.6。来源：Godot Asset Library asset/1709。
+- **Colyseus Godot SDK**：官方标注 GDExtension beta、Native SDK 开发中且可能有破坏性变更、不支持 Godot Mono；v0.18.9 release asset 约 91.5 MB。来源：docs.colyseus.io/getting-started/godot、github.com/colyseus/native-sdk/releases。
+- **本机环境**：`godot` / `godot4` 均不在 PATH，**未安装**；src/ 与 tests/ 目录为空。所有需运行引擎的验证项均标注未实测。
 
-**待核实（不臆造 API）**：
-1. Colyseus 0.18 断线重连（`rejoin token` / `allowReconnection` / `onLeave` 语义）的精确 API 名称与时序：官方文档相应页面当前返回 404，落地前须以仓库内 `llms.txt` 或 0.18 迁移指南核对后再编码；`docs/protocol.md` 中相关段落已按「设计意图」标注。
-2. Phaser 4 的 `SpriteGPULayer` / `TilemapGPULayer` 在真实地图规模下的表现需做一次性能探针，不纳入 MVP 关键路径。
-3. `@colyseus/database` 与自有 Drizzle 层的取舍需在持久化 Story 中做一次小验证，避免重复建设。
+### 7.2 待核实（不臆造 API；核实前按"设计意图"处理）
+
+1. **`MultiplayerSpawner` + `MultiplayerSynchronizer` 在 4.8 stable 下对三档可见性的实际行为**：尤其 band=0 时实体节点是否真的不在客户端场景树/收不到任何字段、`set_visibility_for` 切换后是否残留旧状态。核实方式：安装 4.8 后写最小 headless PoC，抓客户端包与节点树，存证到 `tests/integration/visibility/`。
+2. **`replication_interval` / `delta_interval` 与 30Hz 固定步长的对齐**、网络处理帧与 `_physics_process` 的关系；核实方式：PoC 打点计时。
+3. **`SceneMultiplayer` 认证钩子在 4.8 的精确调用时序**，以及重连时 peer ID 变化与 token 绑定的衔接；核实方式：4.8 类参考 + 双客户端重连测试。
+4. **gdUnit4 v6.2.3 对 4.8 stable 的兼容性**（其 CI 用的是 4.8.dev7）；核实方式：安装后跑空测试套件。
+5. **headless 双客户端夹具的 CLI 参数组合**（`-s` + `SceneTree` 脚本、端口隔离、`--check-only` 边界）；核实方式：官方文档命令行教程 + 实跑。
+6. **ENet 加密/认证方案**：是否可用 DTLS 或需要应用层加密；公开部署前必须核实。
+7. **C# .NET dedicated server 导出模板细节**（若未来启用 C#）；核实方式：Godot .NET 文档 + 实导。
+8. **Python 旁路 HTTP 调用在 Godot 4.8 `HTTPClient` 上的 headless 行为**；核实方式：最小连通测试。
+9. **2D 渲染性能**：SubViewport 半分辨率遮罩、LightOccluder2D、逐光源 shader 在目标 PC 上的真实开销；本机无 Godot/显示环境，未验证；由 art-director 在可视环境实测，性能预算仅作目标值。

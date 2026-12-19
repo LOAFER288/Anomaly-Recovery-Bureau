@@ -29,9 +29,9 @@
 | 当前任务与完成情况 | [docs/TASKS.md](docs/TASKS.md) |
 | 智能体协作规范 | [AGENTS.md](AGENTS.md) |
 
-## 技术栈（立项结论，待 D1 拍板）
+## 技术栈（D1 已拍板：B 方案 Godot 4.8 原生）
 
-TypeScript 全栈 · Phaser 4 浏览器客户端（后续 Tauri 桌面壳）· Node.js + Colyseus 0.18 权威房间服务器 · SQLite/Drizzle · Vitest / @colyseus/testing / Playwright。全开源自托管，不依赖付费服务。
+Godot 4.8 原生客户端 + dedicated server 权威服务端 · Godot 内置 ENet 网络层（可见性裁剪自建）· 语言与持久化方案详见 `docs/architecture/tech-selection.md`（正按 B 路线重写）。原 A 方案（TS + Phaser 4 + Colyseus）转为备选，保留于 Git 历史。全开源自托管，不依赖付费服务。
 
 ## 环境要求与运行方法
 

@@ -1,221 +1,290 @@
-# 《异常回收局》多人通信协议初步设计
+# 《异常回收局》多人通信协议（Godot 4.8 / ENet + MultiplayerAPI）
 
-- 文档状态：初步设计（落地前须按仓库内 Colyseus 0.18 `llms.txt` / 迁移指南核对精确 API）
+- 文档状态：按 D1 决策（Godot 4.8 原生）重写；落地前须以 4.8 stable 实测校准
 - 撰写：程基岩（技术负责人 / engineering-lead）
 - 日期：2026-12-19
-- 技术基线：Colyseus 0.18 / WebSocket / 30 Hz 固定步长 / schema 二进制增量状态
-- 关联：`docs/architecture/overview.md`、`docs/architecture/tech-selection.md`
-
-> 本文中的消息结构是**协议意图**，不是最终代码签名。凡涉及 0.18 新增 API（`room.input()`、`Predict`、`setFixedTimestep()`、`allowRewindState()`、重连令牌）的精确名称与时序，实现前必须核对官方文档并在 `docs/engine-reference/colyseus/` 留档。
+- 技术基线：Godot 4.8 stable / `ENetMultiplayerPeer`（UDP）/ `MultiplayerAPI` + `SceneMultiplayer` / `@rpc` / `MultiplayerSynchronizer` / 30Hz 固定步长
+- 关联：`docs/architecture/overview.md` §3.4、`docs/architecture/tech-selection.md`、`docs/art/visual-direction.md`
+- **标记约定**：`【设计意图】` = 协议语义已定但 Godot 精确 API/时序未在本机验证；所有此类项汇总于 §7 知识缺口。字段名是协议契约，不因传输实现改变。
 
 ---
 
 ## 1. 传输与连接
 
-- 传输层：WebSocket（TCP），单一端点，例如 `wss://<host>/colyseus`；服务端默认端口 2567，本地开发 `ws://localhost:2567`。
-- 服务器权威：客户端只发**输入**与**意图**，所有结果由服务端计算后通过状态/事件下发。
-- 版本：连接握手携带 `protocolVersion`，不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间状态。
+- 传输层：Godot 高层多人 API。PC 端用 `ENetMultiplayerPeer`（UDP），单 UDP 端口（起点 8910，可配置）；同一进程内用逻辑房间承载多个 1–4 人小队。**ENet 不支持浏览器**，若 D2 要求 Web 通道则增加 `WebSocketMultiplayerPeer`（4.8 类参考已确认 `create_server` / `create_client`），走 wss + Caddy。
+- 服务端 peer ID 恒为 **1**；客户端 peer ID 由 Godot 分配（随机正整数）。业务身份用服务端签发的 `sessionId`，peer→session 映射只在服务端维护；重连后 peer ID 变化而 `sessionId` 不变。
+- 客户端只发**输入**与**意图**，所有结果由服务端计算后下发。客户端永不发送位置绝对值、伤害、奖励、物品属性。
+- 版本：握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
+- 安全：ENet 无内建加密；认证令牌不进日志/URL，服务端对每条 C→S 消息用 `multiplayer.get_remote_sender_id()` 复核身份【设计意图：认证钩子时序待 4.8 核实】。
 
 ### 1.1 连接 / 房间 / 会话流程
 
 ```
-1. 客户端 → GET /health                       # 服务可用性/版本探针
-2. 客户端 → client.joinOrCreate("raid", opts) # opts: missionId / roomCode / teamSize
-3. 服务端 → 校验版本、昵称、房间容量(≤4)、邀请码
-4. 服务端 → 分配 sessionId + rejoinToken，房间满员或房主开始后进入准备倒计时
-5. 服务端 → 首包完整状态（地图几何、实体初始状态、房间种子、tickRate、服务器时间）
-6. 循环：客户端每 tick 发 input；服务端每 tick 广播状态增量 + 事件
-7. 撤离/失败 → 服务端结算 → 返回大厅房间状态 → 客户端展示结算
-8. 断线 → 进入宽限期（见 §4）；超时 → 服务端清理玩家实体
+1. 客户端 → 建立 ENet 连接（peer.create_client(host, port)）
+2. 客户端 → 握手：{t:"hello", protocolVersion, clientBuild, engineVersion, nickname, rejoinToken?}
+3. 服务端 → 校验版本/昵称/令牌；失败则 disconnect_peer 并给原因码
+4. 客户端 → {t:"roomJoin", roomCode?} 或 {t:"roomCreate", missionId, teamSize}
+           （邀请码为服务端短码，映射 roomId，不暴露内部 id）
+5. 服务端 → 校验容量 ≤4 / 邀请码 / 房间相位；分配 sessionId
+6. 服务端 → 首包 roomStatic（墙体线段、种子、坐标系、剪影注册表版本、tickRate）
+            + 全量权威快照（光源、实体、任务、玩家自身库存）
+7. 循环：客户端每 tick 发 input；服务端每 tick 广播裁剪后的状态增量 + 事件
+8. 撤离/失败 → 服务端结算 → 事务写入 → settled 事件 → 回大厅相位
+9. 断线 → 30s 宽限期（实体进入"失联"状态）；超时 → 结算失败并清理
 ```
 
 房间分类：
-- `hub`（基地/大厅）：低频状态，承载装备、任务选择、组队。
-- `raid`（异常区域）：30 Hz 高频模拟，1–4 人，核心同步场景。
-- 房间生命周期由 `onCreate/onJoin/onLeave/onDispose` 管理，空房间自动回收。
+- `lobby`（大厅）：低频状态，承载装备、任务选择、组队、邀请码；与 raid 同进程，逻辑隔离。
+- `raid`（异常区域）：30Hz 高频模拟，1–4 人，核心同步场景。
+- 客户端之间不直连 RPC：所有消息经服务端；`SceneMultiplayer.server_relay` 设为 false 以防客户端互相转发【设计意图：4.8 行为待核实】。
+
+RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`；动态创建的 RPC 节点 `add_child(node, true, Node.InternalMode.INTERNAL)` 时须保证名称稳定（官方文档提示动态节点使用 `force_read_name`）。【设计意图：具体参数顺序待 4.8 核实】
 
 ---
 
-## 2. 消息分类
+## 2. 消息分类（含 Godot 承载机制）
 
-| 类别 | 方向 | 频率 | 内容 | 可靠性 |
-|---|---|---|---|---|
-| 输入 Input | C → S | 30 Hz（每 tick 至多一条） | 移动轴、朝向、动作按键、seq/tick | 有序；客户端缓冲重发窗口 |
-| 意图 RPC | C → S → C | 事件驱动 | 回收、撤离、转移装备、开门、开关灯 | 可靠；带请求 ID，服务端回执 |
-| 状态 State | S → C | 30 Hz 增量 | schema 二进制补丁（只发变化字段） | 可靠有序 |
-| 事件 Event | S → C | 事件驱动 | 脚步噪声、异常触发、灯灭、提示、结算摘要 | 可靠；带 tick 与事件 ID |
-| 控制 Control | 双向 | 低频 | 心跳、RTT 探测、重连、版本协商 | 可靠 |
+| 类别 | 方向 | 频率 | Godot 机制 | 内容 | 可靠性 |
+|---|---|---|---|---|---|
+| 输入 Input | C → S | 30Hz（每 tick 至多一条） | `@rpc("any_peer","call_remote","unreliable_ordered")` | 移动轴、朝向、动作 flags、seq/tick | 有序不可靠；客户端保留重发窗口 |
+| 意图 Intent | C → S → 回执 | 事件驱动 | `@rpc("any_peer","call_remote","reliable")` | 回收/撤离/交易/开关灯/手势，带 requestId | 可靠；服务端回执 ack |
+| 状态 State | S → C | 30Hz | `MultiplayerSynchronizer` L1Sync / L2Sync（逐 peer 可见性） | 裁剪后的实体属性增量 + tick | 引擎管理；只发可见字段 |
+| 事件 Event | S → C | 事件驱动 | `@rpc("authority","call_remote", ...)` + `rpc_id(peer,...)` | 声音、线索、灯变化、band 变化、结算摘要 | 关键事件 reliable；高频脚步 unreliable_ordered |
+| 控制 Control | 双向 | 低频 | 握手 RPC / `SceneMultiplayer` 认证钩子 / ping | 版本、心跳、RTT、重连令牌 | 可靠 |
 
-原则：**状态描述「世界现在是什么样」，事件描述「刚刚发生了什么」**。事件不用于承载持续状态（如位置），状态不用于承载一次性通知（如「灯灭了」）。
+原则：**状态描述"世界现在是什么样"，事件描述"刚刚发生了什么"**。事件不承载持续状态；状态不承载一次性通知。声音事件是跨 StateView 的独立通道，不受 band 裁剪。
 
 ---
 
-## 3. 关键消息格式示意
+## 3. 关键消息格式
 
-> 字段名是协议契约；传输实现由 Colyseus schema 生成二进制补丁，下面用 JSON 表达语义。
+> 以下用 GDScript Dictionary 语义表达；字段名即协议契约。服务端使用 `protocol_schema.gd` 白名单校验，CI 用 `tools/ci/schema_validate.py` 防漂移。
 
 ### 3.1 输入（客户端 → 服务端）
 
-```ts
-type InputMessage = {
-  t: "input";
-  seq: number;        // 客户端单调递增序号，用于去重与和解
-  tick: number;       // 预计对应的服务端 tick（由服务器时钟估算）
-  moveX: number;      // [-1, 1]，服务端 clamp
-  moveY: number;      // [-1, 1]，服务端 clamp
-  aimX: number;       // 朝向向量（手电方向）
-  aimY: number;
-  flags: number;      // 位掩码：交互/奔跑/蹲伏等，只放「动作意图」
-};
+```gdscript
+{
+  "t": "input",
+  "seq": 1234,            # 客户端单调递增，用于去重/和解
+  "tick": 987,            # 估算对应的服务端 tick
+  "moveX": 0.0, "moveY": 1.0,                  # [-1,1]，服务端 clamp
+  "aimX": 0.707, "aimY": -0.707,               # 朝向向量（手电几何来源）
+  "flags": 0              # 位掩码：交互/奔跑/蹲伏等动作意图
+}
 ```
 
-服务端用 `defineInput()` 声明该结构，并在 `sanitize` 中 clamp 各数值、丢弃超缓冲/重复 seq 的输入；固定步长循环每 tick 取一条。
+服务端：验证发送者 → clamp → 按 tick 放入该 session 的输入缓冲（起点 64 条）→ 每 tick 取一条；重复 seq 与超缓冲丢弃并记审计。**不使用消息自称的 sessionId**，只信 `get_remote_sender_id()` 映射出的身份。
 
-### 3.2 状态（服务端 → 客户端）
+### 3.2 首包静态几何（服务端 → 客户端，一次）
 
-```ts
-// 只列公共可见字段；异常的「真实规则/内部状态」绝不进公共 schema
-type RoomState = {
-  tick: number;
-  serverNow: number;
-  phase: "prepare" | "active" | "extracting" | "settled";
-  players: Map<sessionId, {
-    x: number; y: number; angle: number;
-    speed: number;
-    healthBand: 0 | 1 | 2;      // 模糊三档，不给精确数值
-    flashlightOn: boolean;      // 服务端权威，队友光源也用它
-    carrying: number;           // 负重档位，不列具体物品
-  }>;
-  enemies: Map<id, { x: number; y: number; alertBand: 0 | 1 | 2 }>;
-  items:  Map<id, { x: number; y: number; surface: number }>; // 表面表现参数
-  lights: Map<id, { on: boolean; intensity: number }>;
-  mission: { id: string; progress: number; extractionOpen: boolean; countdown: number };
-};
-
-// 弱光/光锥边缘实体的低细节版本，只含「玩家本应知道」的信息
-type SilhouetteStub = {
-  id: string; x: number; y: number;
-  silhouetteId: string;     // 剪影资源键（不是实体类型 ID）；同一实体可随姿态/手势切换
-  facingBand: 0|1|2|3|4|5|6|7;  // 仅供剪影朝向表现，无其他玩法含义
-  identityMark?: 1|2|3|4;   // 队友的形状徽记（圆/方/三角/横杠），L1 下可读，属允许信息
-  band: 1;
-};
+```gdscript
+{
+  "t": "roomStatic",
+  "protocolVersion": 1,
+  "roomSeed": 123456,
+  "units": "world_units",
+  "origin": Vector2(0, 0),
+  "cellSize": 64.0,
+  "walls": PackedVector2Array([...]),   # 成对 (ax,ay,bx,by)，服务端世界坐标，+X 右/+Y 下
+  "blocksSight": true,
+  "silhouetteRegistryVersion": 1,
+  "tickRate": 30
+}
 ```
 
-可见性裁剪（三档数据授权，见 overview.md §3.3）：
-- `band=0` / 墙后：**实体完全不下发**，不是下发后隐藏。
-- `band=1`：只下发 `SilhouetteStub`，不含异常类型/规则、AI 警觉、物品属性、血量。
-- `band=2`：下发完整实体状态，含可观察线索；仍不含异常真实规则。
-- `band` 由服务端每 tick 判定并下发，客户端不得自行推导，避免与服务端可见性判定错位。
-- `facingBand` 只表达剪影朝向（8 档），不承担任何玩法判定；手电光锥的精确几何来自服务端权威的光源/朝向状态，因为光锥本身是玩家可观察的信息。
-- `silhouetteId` 契约：它是**剪影资源键**，不是实体类型 ID。同一实体可在不同时刻下发不同的值，用来表达可观察的姿态/手势（例如站立 / 倒地 / 被困，以及停 / 跟我走 / 危险 / 我没事 / 需救援 / 照这边）。服务端根据自身权威状态（倒地、被困）或经校验的玩家意图（手势，带冷却与状态合法性）计算并下发；只表达玩家本应能观察到的信息，不携带类型、血量、警觉度或异常规则。
-- 必须保持正交：任何姿态/手势下 `identityMark` 都要叠加渲染，确保 L1 下队友仍可辨认；姿态切换用增量补丁即可，资源键宜短且稳定（建议注册表式短字符串），并纳入协议版本号。
-- 若 `StateView` 字段级裁剪能力不足，改用 `silhouettes` / `entities` 两个集合 + `visibilityChanged { id, from, to, tick }` 事件切换；此为低风险可逆实现选择。
+- 客户端据此一次性构建 `LightOccluder2D` / `OccluderPolygon2D`，**不逐帧同步多边形**。
+- 服务端用同一份线段数据做权威视线判定；客户端 occluder 只负责视觉，不承担保密。
+- 空间漂移导致连接关系变化时发 `topologyChanged {t, tick, addWalls, removeWallIds}`，仍是事件驱动。
 
-### 3.3 事件（服务端 → 客户端）
+### 3.3 状态与 SilhouetteStub（服务端 → 客户端，逐客户端裁剪）
 
-```ts
-type GameEvent =
-  | { t: "noise"; id: number; tick: number; origin: [number, number]; intensity: number; kind: "step"|"door"|"device" }
-  | { t: "anomalyCue"; id: number; tick: number; itemId: string; cue: "drift"|"shadowLag"|"flicker"; intensity: number }
-  | { t: "lightChanged"; id: number; tick: number; lightId: string; on: boolean; intensity: number }
-  | { t: "visibilityChanged"; id: number; tick: number; entityId: string; from: 0|1|2; to: 0|1|2 }
-  | { t: "recovered"; id: number; tick: number; itemId: string; by: sessionId }
-  | { t: "extracted"; id: number; tick: number; by: sessionId; extractionId: string }
-  | { t: "settled"; id: number; payload: SettlementSummary }
-  | { t: "notice"; id: number; text: string; level: "info"|"warn"|"danger" };
+```gdscript
+# 只列公共可见字段；异常真实规则/内部状态永不进协议
+RoomState = {
+  "t": "state", "tick": 987, "serverNow": 0,
+  "phase": "prepare|active|extracting|settled",
+  "players": { /* sessionId -> { x, y, angle, healthBand, flashlightOn, carrying } */ },
+  "enemies": { /* id -> { x, y, alertBand } */ },
+  "items":   { /* id -> { x, y, surface } */ },
+  "lights":  { /* id -> { x, y, angle, coneDeg, range, on, intensity, kind } */ },
+  "mission": { "id": "", "progress": 0.0, "extractionOpen": false, "countdown": 0.0 }
+}
+
+# L1 低细节版本：只含玩家本应知道的信息
+SilhouetteStub = {
+  "id": "e_0042",
+  "x": 128.0, "y": 64.0,
+  "silhouetteId": "pose_stand",   # 剪影资源键，不是实体类型 ID
+  "facingBand": 3,                # 0..7，仅供剪影朝向表现，无玩法判定含义
+  "identityMark": 2,              # 可选 1|2|3|4，队友形状徽记（圆/方/三角/横杠）
+  "band": 1                       # 服务端每 tick 计算并下发
+}
 ```
 
-`anomalyCue` 只描述**可观察线索**，不暴露异常类型或规则；线索强度由服务端决定。
+可见性裁剪的协议实现（对应 `overview.md` §3.4）：
 
-### 3.4 意图 RPC（客户端 → 服务端 → 回执）
+- `band=0`（全黑/墙后）：**实体完全不进该客户端状态流**——L1Sync/L2Sync 对该 peer 均不可见，节点不在客户端生成，无任何字段包。这是"不下发"，不是"下发后隐藏"。【设计意图：4.8 stable 下 `MultiplayerSpawner` 行为待 PoC】
+- `band=1`：只下发 `SilhouetteStub` 七个字段；不含异常类型/规则、AI 警觉、物品属性、血量。
+- `band=2`：下发 stub + `L2Sync` 的完整可观察字段；仍不含异常真实规则。
+- `band` 由服务端在每个 tick 末尾计算，与同 tick 状态一起生效；客户端**不得自行推导**，shader 只做连续光照衰减与视觉边界。
+- 载体：每个实体两个 `MultiplayerSynchronizer`（`public_visibility=false`）：`L1Sync` 复制 `id, stub_x, stub_y, silhouetteId, facingBand, identityMark, band`（band≥1 可见）；`L2Sync` 复制 `x, y, surface, cue, healthBand, flashlightOn, alertBand, carrying`（band==2 可见）。服务端在 tick 末尾 `set_visibility_for(peer, bool)` + `update_visibility(peer)`；`visibility_update_mode = VISIBILITY_PROCESS_NONE`。【设计意图：同步时序待 PoC】
+- 回退载体（若双同步器 PoC 失败）：服务端按 peer 组装 payload，用 `rpc_id()` / `SceneMultiplayer.send_bytes()` 定向发送 L1/L2 快照；L0 不发任何包。字段契约与 band 语义不变。
 
-```ts
-type Intent =
-  | { t: "intent"; id: number; kind: "recover";   itemId: string; seq: number }
-  | { t: "intent"; id: number; kind: "extract";   zoneId: string; seq: number }
-  | { t: "intent"; id: number; kind: "transfer";  itemId: string; to: sessionId; seq: number }
-  | { t: "intent"; id: number; kind: "toggleLight"; lightId: string; seq: number };
+`silhouetteId` 契约（不新增字段、不降级）：
+- 注册表短键：`pose_stand` / `pose_down` / `pose_trapped`（权威姿态直出）；`gesture_stop` / `gesture_follow` / `gesture_danger` / `gesture_ok` / `gesture_rescue` / `gesture_look`（六类手势，客户端发意图、服务端校验状态合法性与冷却后广播）。
+- 它是**可变资源键**：同一实体可在不同 tick 下发不同值；不携带类型、血量、警觉度或异常规则。
+- `identityMark` 正交：任何姿态/手势下都要叠加渲染；姿态切换不丢队友身份。
+- 注册表纳入 `protocolVersion`；客户端遇未知键回退 `pose_stand` + 记日志，不崩、不泄露信息。
+- `facingBand` 只表达剪影朝向；手电光锥精确几何来自权威 `LightState.angle`。
 
-type IntentAck =
-  | { t: "ack"; id: number; ok: true; tick: number }
-  | { t: "ack"; id: number; ok: false; reason: "outOfRange"|"cooldown"|"notOwner"|"invalidState"|"rateLimited"; tick: number };
+灯与知识：
+- `LightState.kind` 含 `flashlight|fluorescent|emergency|fake`；镜苔假光源必须服务端注册，同时影响 StateView 与 AI。
+- 灯开/关是权威状态；**闪烁相位不进协议**，也不作任何机制输入；可访问性只改本地视觉振幅。
+- 身份只在 `band==2` 时由服务端发 `knowledgeUnlock`；L1 只允许"那里有个东西"的位置记忆。
+
+### 3.4 事件（服务端 → 客户端）
+
+```gdscript
+GameEvent =
+  | {"t":"noise","id":12,"tick":987,"directionBand":5,"intensity":0.7,
+     "kind":"step|door|device|replay","distortion":0.6}
+  | {"t":"anomalyCue","id":13,"tick":987,"itemId":"e_0042",
+     "cue":"drift|shadowLag|flicker","intensity":0.4}
+  | {"t":"lightChanged","id":14,"tick":987,"lightId":"l_03","on":false,"intensity":0.0}
+  | {"t":"visibilityChanged","id":15,"tick":987,"entityId":"e_0042","from":0,"to":1}
+  | {"t":"threatConfirmed","id":16,"tick":987,"directionBand":2}   # 唯一可触发红晕的事件
+  | {"t":"knowledgeUnlock","id":17,"tick":987,"entryId":"k_07"}    # 仅 band==2 时发
+  | {"t":"topologyChanged","id":18,"tick":987,"addWalls":[],"removeWallIds":[]}
+  | {"t":"recovered","id":19,"tick":987,"itemId":"e_0042","by":"s_01"}
+  | {"t":"extracted","id":20,"tick":987,"by":"s_01","extractionId":"x_9f3"}
+  | {"t":"settled","id":21,"payload":SettlementSummary}
+  | {"t":"notice","id":22,"text":"","level":"info|warn|danger"}
 ```
 
-服务端对意图做：存在性 → 所有权 → 距离/视线 → 状态机 → 冷却/速率 → 幂等（按 `id`/`seq`）校验。失败回执只给原因码，不泄露隐藏状态。
+- `noise` 是**跨 StateView 通道**：L0 实体的事件也照发，但只带声学属性（方位档 `directionBand`、强度、类型、失真度 `distortion`），**不带实体身份/坐标**；回声罐回放与真实声走同一通道，欺骗才成立。
+- 音效字幕消费同一个 `noise` 事件，呈现同等级失真（"大致右侧、方向不确定"），不给精确坐标或实体身份——可访问性不等于信息优势。
+- `threatConfirmed` 只在已受伤/极近距离接触时由服务端发；**声音事件永不喂给红晕**，否则回声罐诱饵被揭穿。
+- `anomalyCue` 只描述可观察线索，不暴露异常类型或规则；强度由服务端决定。
 
-### 3.5 结算
+### 3.5 意图 RPC（客户端 → 服务端 → 回执）
 
-```ts
-type SettlementSummary = {
-  extractionId: string;      // 服务端生成，幂等键的一部分
-  missionId: string;
-  recovered: { itemId: string; value: number }[];
-  penalties: { reason: string; value: number }[];
-  total: number;
-  durabilityChanges: { itemId: string; delta: number }[];
-  serverTime: number;
-};
+```gdscript
+Intent =
+  | {"t":"intent","id":31,"kind":"recover","itemId":"e_0042","seq":88}
+  | {"t":"intent","id":32,"kind":"extract","zoneId":"z1","seq":89}
+  | {"t":"intent","id":33,"kind":"transfer","itemId":"e_0042","to":"s_02","seq":90}
+  | {"t":"intent","id":34,"kind":"toggleLight","lightId":"l_03","seq":91}
+  | {"t":"intent","id":35,"kind":"gesture","gesture":"gesture_rescue","seq":92}
+
+IntentAck =
+  | {"t":"ack","id":31,"ok":true,"tick":987}
+  | {"t":"ack","id":31,"ok":false,
+     "reason":"outOfRange|cooldown|notOwner|invalidState|rateLimited", "tick":987}
 ```
 
-结算由服务端单次事务写入 DB；同一 `sessionId + extractionId` 重复提交不会产生第二条流水。
+服务端校验链：发送者身份（`get_remote_sender_id()`）→ 存在性 → 所有权 → 距离/视线 → 状态机 → 冷却/速率 → 幂等（requestId/seq）。失败回执只给原因码，不泄露隐藏状态。手势意图校验后改写权威 `silhouetteId`，不向其他客户端下发"手势原始值"字段。
+
+### 3.6 结算
+
+```gdscript
+SettlementSummary = {
+  "extractionId": "x_9f3",       # 服务端生成，幂等键的一部分
+  "sessionId": "s_01",
+  "missionId": "m_01",
+  "recovered": [ {"itemId":"e_0042","value":10} ],
+  "penalties": [ {"reason":"injured","value":2} ],
+  "total": 8,
+  "durabilityChanges": [ {"itemId":"i_07","delta":-5} ],
+  "serverTime": 0
+}
+```
+
+结算由服务端单次事务写入旁路 SQLite；同一 `sessionId + extractionId` 重复提交不会产生第二条流水。客户端永不提交结算结果值。
 
 ---
 
-## 4. 断线重连思路
+## 4. 断线重连
 
-> 以下为**设计意图**；0.18 的精确 API（`rejoin token` / `allowReconnection` / `onLeave` 语义）落地前须核对官方文档。
+> 以下为**设计意图**；Godot 4.8 的认证钩子时序与 peer ID 变化处理待核实（见 §7）。
 
-1. 加入房间时服务端签发 `rejoinToken`，与 `sessionId` 绑定，暂存于客户端内存（MVP 不做跨设备恢复）。
-2. 连接断开后，房间保留该玩家实体与库存快照一段宽限期（建议 30 秒），实体进入「失联」状态而非立即删除；AI/异常对该状态有明确定义（例如不再成为目标）。
-3. 客户端用 `rejoinToken` 请求重连；服务端校验令牌有效、房间仍存在、未超时，则恢复同一 `sessionId` 与实体。
-4. 重连后服务端发送**全量状态快照**（不是增量），客户端清空插值缓冲与输入缓冲，按新 tick 重新同步；期间 UI 显示「重连中」并冻结关键操作发送。
-5. 宽限期内未重连：服务端把玩家标记为撤离失败，结算写入 DB 并清理实体；令牌失效。
-6. 幂等保护：所有关键意图带 `id`/`seq`，重连后服务端按已处理集合去重；结算按 `extractionId` 去重。
-7. 严禁在 URL 或日志中明文持久化令牌；令牌单次使用、短时效。
+1. 加入房间时服务端签发 `rejoinToken`（短时效、单次使用），与 `sessionId` 绑定，只存客户端内存。
+2. 断线后房间保留该玩家实体与库存快照一段宽限期（起点 30s），实体进入"失联"状态，AI/异常对其有明确定义（例如不再成为目标）。
+3. 客户端重连建立新 ENet peer（新 peer ID），握手携带 `rejoinToken`；服务端校验令牌、房间仍存在、未超时，则把旧 peer→session 映射改绑到新 peer。
+4. 重连后服务端发**全量快照**（不是增量），客户端清空插值缓冲与输入缓冲，按新 tick 重新同步；期间 UI 显示"重连中"并冻结关键操作。
+5. 宽限期未重连：服务端标记撤离失败、结算写入、清理实体、令牌失效。
+6. 幂等：所有意图带 `id`/`seq`，重连后按已处理集合去重；结算按 `extractionId` 去重。
+7. 令牌不得出现在 URL 或日志；服务端记录断连原因码用于审计。
 
 ---
 
 ## 5. 延迟与同步质量策略
 
-### 5.1 客户端预测（Client Prediction）
+### 5.1 客户端预测
 
-- 适用范围：**本地玩家的移动/朝向**（以及可安全乐观表现的拾取动画）。
-- 做法：客户端用与服务端相同的 `shared.step()` 立即推进本地实体；每个输入带 seq，保存到 pending 队列直到服务端确认。
-- 不适用：异常规则、AI、经济、任务、他人状态。对这些做预测会产生不可控分歧且收益低。
+- 适用范围：**本地玩家移动/朝向**（可乐观表现的拾取动画仅限表现层）。
+- 客户端调用与服务端**同一个** `shared.step()` 立即推进；输入带 seq 保存到 pending 队列直至服务端确认。
+- 不预测：异常规则、AI、经济、任务、灯权威状态、他人状态。Godot 没有框架级 `Predict`，此为自研模块。
 
-### 5.2 服务器和解（Reconciliation）
+### 5.2 和解
 
-- 收到权威状态后，回滚本地实体到该 tick 的状态，重放所有尚未被服务端处理的 pending 输入。
-- 若本地与权威位置差异小于阈值（如 0.05 世界单位），平滑吸收；超过阈值则硬校正（避免「橡皮筋」持续拉扯）。
-- 0.18 的 `Predict` / `room.input()` 提供框架级和解循环，我们只提供确定性 `step()`；阈值与平滑参数放在配置里。
+- 收到权威状态后回滚本地实体到该 tick，重放未确认 pending 输入。
+- 位置差 < 0.05 世界单位平滑吸收；超阈值硬校正。
+- 【设计意图】权威状态以 `MultiplayerSynchronizer` 属性复制 + 自定义 tick 字段承载；和解触发点的精确回调（signal/帧序）待 4.8 PoC 确定。
 
-### 5.3 插值（Interpolation）
+### 5.3 插值
 
-- 适用范围：**远端玩家、敌人、可移动道具**。
-- 渲染时刻固定落后服务器约 100ms，在两个相邻快照之间 lerp；网络抖动由缓冲吸收。
-- 不做 AI 预测：远端 AI 只跟随权威快照，避免本地猜测导致画面与判定背离。
-- 边界：交互提示、拾取判定等**一律以服务端状态为准**，不能基于插值画面下结论；因此 UI 提示要在「光锥覆盖 + 服务端确认可达」时才出现。
+- 远端玩家、敌人、可移动道具：渲染落后服务器约 100ms，在相邻快照间 lerp；抖动由缓冲吸收。
+- 不预测 AI；交互提示/拾取判定一律以服务端状态为准，UI 提示需"光锥覆盖 + 服务端确认可达"才出现。
 
-### 5.4 延迟补偿（Lag Compensation）
+### 5.4 延迟补偿
 
-- 命中/交互判定使用服务端回滚到操作者当时看到的状态（0.18 `allowRewindState()` + `lastSeenBy`），避免「明明打中了却判定 miss」。
-- MVP 可先用「距离 + 视线 + 容差」的简化判定；等核心战斗稳定后再引入回滚，降低早期复杂度。
+- Godot 无内置 rewind。MVP 用"距离 + 视线 + 容差"简化判定；后续可自研服务端位置环形缓冲按 tick 回滚。【设计意图，非 MVP 承诺】
 
-### 5.5 参数起点与质量目标
+### 5.5 参数起点
 
 | 参数 | 起点值 | 调整原则 |
 |---|---|---|
-| 服务端 tick | 30 Hz | 动作手感不足再升到 60，成本翻倍需谨慎 |
-| 输入采样 | 30 Hz（每 tick 一条） | 与 tick 对齐，简化缓冲 |
+| 服务端 tick | 30Hz | 手感不足再考虑 60，成本翻倍需谨慎 |
+| 输入采样 | 30Hz（每 tick 一条），`unreliable_ordered` | 与 tick 对齐 |
 | 远端插值延迟 | 100 ms | 抖动地区可升到 150ms |
-| 和解平滑阈值 | 0.05 世界单位 | 过大导致穿模，过小导致抖动 |
+| 和解平滑阈值 | 0.05 世界单位 | 过大穿模、过小抖动 |
 | 输入缓冲 | 64 条（约 2 秒） | 超时丢弃并告警 |
-| 目标体验 | RTT ≤ 120ms 手感良好；≤ 250ms 可接受 | 超出时优先降级特效与实体数，不降低权威校验 |
+| 断线宽限期 | 30 s | 公开测试后按实测调整 |
+| 实体上限 | 200 / 房间 | 超限分块/兴趣区裁剪 |
+| 目标体验 | RTT ≤120ms 良好；≤250ms 可接受 | 超时先降特效/实体数，不降权威校验 |
 
 ### 5.6 测试验证
 
-- `tests/integration/two-client-sync.test.ts`：两客户端加入 → 各自移动 → 断言彼此可见状态收敛。
-- `tests/unit/world/determinism.test.ts`：相同输入序列在本地预测与服务端 step 上结果一致。
-- `tests/e2e/two-player.spec.ts`：Playwright 双上下文，加入延迟/抖动模拟，截图对比最终状态。
-- 每次协议变更必须更新本文件与 schema 版本号，并跑完整三层测试。
+- `tests/integration/two_client_sync.gd`：两客户端加入 → 各自移动 → 状态收敛。
+- `tests/integration/visibility/l0_absent.gd`、`l1_stub_only.gd`、`band_timing.gd`：L0 无实体数据、L1 仅 stub、band 同 tick。
+- `tests/unit/world/determinism.gd`：同输入序列的 `step()` 结果逐字段一致。
+- `tests/integration/reconnect_idempotency.gd`：重连 + 重复 extractionId 只结算一次。
+- 每次协议变更必须更新本文件、`protocol_schema.gd` 与协议版本号，并跑完整测试门。
+
+---
+
+## 6. 版本管理
+
+- `protocolVersion` 是破坏性变更闸门：字段增删、`silhouetteId` 注册表变更、消息语义变更必须 +1；旧客户端被拒。
+- `clientBuild` 与 `engineVersion` 仅用于诊断，不作为校验依据（除引擎大版本必须一致：服务端与客户端同为 4.8）。
+- `silhouetteRegistryVersion` 独立编号，便于美术增补剪影而不动整体协议。
+- 服务端与客户端共享 `game/shared/protocol_schema.gd`；CI 校验字段白名单与文档一致。
+
+---
+
+## 7. 知识缺口（未核实 API，按"设计意图"处理）
+
+| # | 项 | 为什么未核实 | 核实方式 |
+|---|---|---|---|
+| K1 | `MultiplayerSpawner` + 双 `MultiplayerSynchronizer` 在 4.8 stable 下是否严格实现 band=0 不下发/无残留 | 本机未安装 Godot，无 4.8 运行证据 | 安装 4.8 后做最小 headless PoC，抓客户端节点树与包 |
+| K2 | `set_visibility_for` / `update_visibility` 与 30Hz tick 的精确时序、`visibility_update_mode=VISIBILITY_PROCESS_NONE` 行为 | 类参考已核实方法存在，行为未实测 | PoC 打点 + gdUnit4 断言 |
+| K3 | `SceneMultiplayer` 认证钩子（`send_auth`/`complete_auth`）在 4.8 的时序与重连 peer ID 绑定 | 4.4/4.5 文档确认存在，4.8 未测 | 4.8 类参考 + 双客户端重连测试 |
+| K4 | `server_relay=false` 是否确实阻断客户端间转发 | 行为依赖 peer 配置 | 4.8 实跑 + 抓包 |
+| K5 | RPC 动态节点 `add_child(..., force_read_name)` 的 4.8 精确签名 | 官方文档提示存在该参数 | 4.8 类参考 + 实跑 |
+| K6 | `replication_interval` / `delta_interval` 与网络处理帧的关系 | 类参考已核实属性，未测 30Hz 对齐 | PoC 计时 |
+| K7 | 预测/和解回调挂点（signal vs 帧序） | Godot 无现成框架 | headless 夹具验证 |
+| K8 | ENet 的加密/认证增强方案（DTLS 或应用层） | 公开部署前必需 | 安全评审 + 实测 |
+| K9 | `HTTPClient` 在 headless 下调用本机 Python 旁路服务的行为 | 本机未安装 Godot | 最小连通测试 |
+| K10 | Web 通道（`WebSocketMultiplayerPeer`）的实际吞吐与延迟 | D2 未拍板，未做 PoC | 若 D2 要求 Web 再做专项 PoC |
+
+> 上述 K 项在核实前一律按设计意图处理；任何实现不得声称"已验证"。核实后更新本表并在 `docs/engine-reference/godot/VERSION.md` 留档（该文件由后续工程任务建立，本次不创建）。

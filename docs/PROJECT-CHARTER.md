@@ -6,6 +6,8 @@
 > 状态：**待产品负责人总体确认**
 > 事实来源：`docs/concept.md`、`docs/gdd/core-systems.md`、`docs/architecture/tech-selection.md`、`docs/architecture/overview.md`、`docs/protocol.md`、`docs/art/visual-direction.md`
 >
+> ✅ **D1 决策已落实（2026-12-19）**：产品负责人拍板整体技术路线由 A（TS + Phaser 4 + Colyseus）切换为 **B（Godot 4.8 原生）**，本文第 6/7/10/11/12 节已按 B 路线全面重写。玩法层（第 1–5 节）、跨领域契约（可见性三档数据授权、灯权威、silhouetteId 剪影资源键等）**不随引擎变更**。决策记录见 `docs/DECISIONS.md`；新增 D2' 分发形态待你在公开试玩前拍板（ENet 走 UDP，Web 导出无法连接）。
+>
 > 本文是专家团专业产出的**汇编与编排**，不替代各成员文档。专业判断以各成员文档为准；本文负责一致性收口、跨领域约束落实、阶段规划与执行计划。
 
 ---
@@ -168,44 +170,51 @@
 
 ## 6. 技术选型及理由
 
-### 6.1 结论（专家团决议）
+### 6.1 结论（D1 已由产品负责人拍板：B 路线）
 
-> **TypeScript 全栈 + Phaser 4 浏览器客户端（后续可套 Tauri 桌面壳）+ Node.js 22/24 LTS 上的 Colyseus 0.18 权威房间服务器 + SQLite/Drizzle 持久化 + Vitest/@colyseus/testing/Playwright 自动化测试；全程 MIT/开源、可自托管，不依赖任何付费服务。**
+> **Godot 4.8 原生：客户端用 GDScript（强类型风格）+ Godot 2D 场景/光照管线；服务端用 Godot 4.8 dedicated server（headless + `dedicated_server` feature tag）跑 30Hz 服务端权威模拟；网络用 Godot 内置 `ENetMultiplayerPeer` + `MultiplayerAPI` RPC，房间/重连/逐客户端可见性裁剪自建；跨局持久化用本机 Python 3.13 + sqlite3 旁路服务（事务 + 幂等键）；测试用 gdUnit4 headless + 自建双客户端集成夹具 + 协议 schema 校验。全程开源免费、可自托管，不引入任何付费服务或外部账号。**
 
-一句话理由：用**同一种语言、同一份共享逻辑**同时覆盖"2D 开发效率、1–4 人服务端权威联机、独立服务器部署、AI 智能体可编写可调试、无 GUI 自动化测试"五项硬需求，且把游戏逻辑与渲染/传输彻底解耦。
+一句话理由：产品负责人把"编辑器里所见即所得地调场景/光照/剪影"和"原生 PC 桌面体验"放到最高权重，Godot 是唯一同时给出**统一编辑器工作流 + 原生桌面导出 + 同源 dedicated server**的选项。代价是把 A 路线里 Colyseus 白送的房间、StateView、netcode 与测试闭环自己补上——这些列为阶段③的 P0 技术门，不掩盖。
+
+**决策事实**：专家团原建议 A（45/50），用户基于编辑器工作流与原生桌面体验权重改选 B（36/50）。A 转备选/回退路线，保留于 Git 历史。详见 `docs/DECISIONS.md` D1、`docs/architecture/tech-selection.md` §1.1。
 
 ### 6.2 关键选择依据
 
-- **Phaser 4**（vs Godot 4.8 / Unity 6）：2D 俯视角一等公民，光照/滤镜/动态光能力已补齐；浏览器运行时让 AI 智能体"写代码→起服务→Playwright 双开→截图/断言"的自验证闭环最短。只使用稳定子集（Sprite/Text/Tilemap/Camera/Arcade Physics），遇阻可回退 Phaser 3.90。
-- **TypeScript strict**：协议类型 `src/shared` 一份定义两端 import，杜绝状态机两边不一致；核心规则写成纯函数，直接进 Vitest 确定性测试。
-- **Colyseus 0.18**（vs 自研 Socket.IO / Nakama / Photon）：房间/匹配/状态增量/`StateView` 裁剪开箱即用，服务端权威是框架默认模型；内置 netcode（预测/和解/插值/延迟补偿）；`@colyseus/testing` 无浏览器即可验证双客户端同步；自托管免费无 CCU 计费。
-- **SQLite + Drizzle**：低频写入足够，零额外服务零费用；事务 + 幂等键（`sessionId + extractionId`）保证重连不重复发奖；可平移 PostgreSQL。
-- **部署**：单进程 Node + Colyseus Rooms + Docker Compose + Caddy TLS；本地开发零成本，公开测试时约 5–10 美元/月 VPS 量级。
+- **Godot 4.8 stable**（vs Phaser 4 / Unity 6）：2D 一等公民（Node2D/CanvasItem、TileMap、Light2D + LightOccluder2D、SubViewport 离屏合成），全部在编辑器内可视化编辑；官方 dedicated server 导出（`dedicated_server` feature tag，无需 GPU/显示器）；客户端与服务端同源，协议与 `step()` 一份事实来源。
+- **GDScript 强类型**：与引擎深度集成，编辑器内可视化调参；服务端同源，无需双栈。短板是脱离引擎的纯逻辑测试 weaker，靠 gdUnit4 headless 补齐。
+- **Godot 内置 ENet**（vs Colyseus Godot SDK beta）：`ENetMultiplayerPeer` + `MultiplayerAPI` 原生、稳定、免费；不采用 beta 状态的 Colyseus Godot SDK。`MultiplayerSynchronizer` 逐 peer 可见性 + `MultiplayerSpawner` 支撑可见性裁剪自建。
+- **Python 3.13 + sqlite3 旁路**：事务 + 幂等键（`sessionId + extractionId`）保证重连不重复发奖；专家团低风险可逆自决，无费用无账号，可回退。
+- **部署**：Godot dedicated server（headless）+ Python sqlite3 旁路 = 2 进程；将来公开测试可选 VPS + Caddy TLS。
 
-### 6.3 候选方案对比（工程侧评估，1–5 分）
+### 6.3 候选方案对比（工程侧原评估，1–5 分）
 
-| 维度 | A. TS+Phaser4+Colyseus（推荐） | B. Godot 4.8 | C. Unity 6 |
+| 维度 | A. TS+Phaser4+Colyseus | B. Godot 4.8（已选） | C. Unity 6 |
 |---|---|---|---|
-| 合计 | **45 / 50** | 36 / 50 | 33 / 50 |
+| 合计 | 45 / 50 | 36 / 50 | 33 / 50 |
 
-矩阵非数学裁决：若把"编辑器工作流/原生桌面体验"权重提到最高，B 会反超。工程侧判断：本项目最大风险不是画面，而是**多人同步正确性与异常规则复杂度**，故优先选可测试、可自验证的 A 方案。详见 `docs/architecture/tech-selection.md` §4。
+矩阵非数学裁决：原工程侧判断"最大风险是多人同步正确性与异常规则复杂度"，故优先可测试的 A；产品负责人把编辑器工作流与原生桌面体验提到最高权重，改选 B。B 的短板（AI 自验证、无 GUI 测试闭环、框架级 StateView）已正面承担并转化为阶段③技术门。详见 `docs/architecture/tech-selection.md`。
 
 ### 6.4 成本
 
-引擎/框架/语言/数据库/测试/CI/TLS 全部 0 元（MIT/Apache-2.0 与免费额度）；仅公开测试时需要可选 VPS。**不引入** Photon 等 CCU 计费服务、Colyseus Cloud、付费托管 DB、外部账号体系。
+引擎/框架/语言/数据库/测试/CI/TLS 全部 0 元（MIT/Apache-2.0 与免费额度）；仅公开测试时需要可选 VPS。**不引入** Photon 等 CCU 计费服务、Colyseus Cloud、付费托管 DB、外部账号体系。需安装 Godot 4.8 stable + 导出模板（免费下载，无账号）才能过技术门；本机目前未安装。
+
+### 6.5 B 路线特有的分发约束（D2' 需重开）
+
+ENet 走 UDP，**浏览器 Web 导出无法连接**；MVP 按 PC 原生推进不受影响。若仍要 Web 分发，须新增 `WebSocketMultiplayerPeer` 通道（4.8 API 已核实存在）并做专项 PoC。原 D2"先 Web 后 Tauri"与 B 路线冲突，须在公开试玩前重新拍板。
 
 ---
 
-## 7. 软件架构初步设计
+## 7. 软件架构初步设计（B 路线）
 
-- **四层**：客户端表现层（Phaser）／客户端逻辑层（输入采样、预测、和解、插值）／服务端权威层（Node + Colyseus，固定 30Hz step）／数据层（SQLite + 配置）。
-- **共享层 `src/shared`**（横切核心）：协议类型、世界 schema、纯函数规则、确定性 `step()`；禁止 DOM/Node API/随机源（RNG 注入），保证两端跑同一份逻辑、所有规则可单测。
-- **模块**：网络会话、移动交互、异常系统、敌人 AI、环境系统、任务/撤离/结算、经济成长、可见性裁剪、客户端表现、客户端网络。依赖铁律 `shared ← server / client`，server 与 client 不得互相 import。
-- **权威模型**：客户端只发输入与意图，永不发结果值（位置绝对值/伤害/奖励/物品属性）；关键操作（回收、撤离、结算、交易）服务端校验 + 事务 + 幂等；`sanitize` clamp、seq 去重、速率限制、审计日志。
+- **四层**：客户端（Godot GDScript，场景/光照/UI）／客户端逻辑（输入采样、预测、和解、插值）／服务端权威层（Godot 4.8 dedicated server，30Hz 固定步长）／数据层（Python sqlite3 旁路 + 配置）。
+- **共享层 `res://game/shared`**（横切核心）：协议类型、世界 schema、纯函数规则、确定性 `step()`；只用纯 GDScript 值类型（Dictionary/Array/int/float/String/Vector2），不依赖 Node/Resource 做复制（`MultiplayerSynchronizer` 不支持 Object 属性同步），保证客户端与服务端同源一份逻辑。
+- **模块**：网络会话（`ENetMultiplayerPeer` + `MultiplayerAPI`，房间/大厅/邀请码/重连自建）、移动交互、异常系统、敌人 AI、环境系统、任务/撤离/结算、经济成长、**可见性裁剪 `server/visibility/`（逐客户端 band 表、L1/L2 双同步器、下发闸门）**、客户端表现、客户端网络。
+- **权威模型**：客户端只发输入与意图，永不发结果值；关键操作（回收、撤离、结算、交易）服务端校验 + 状态机 + 冷却/速率 + 幂等键（`sessionId + extractionId`），事务化；客户端永不发送结果值。
+- **可见性裁剪自建方案（B 路线最关键）**：A 路线靠 Colyseus `StateView`，Godot 自建——每个实体挂两个 `MultiplayerSynchronizer`（`public_visibility=false`）：`L1Sync` 只复制七个 stub 字段（band≥1 可见），`L2Sync` 只复制完整可观察字段（band==2 可见）；`band=0` 时两者皆不可见 → 节点不在客户端生成、无任何字段包，即"根本不下发"而非"下发后隐藏"。`visibility_update_mode=VISIBILITY_PROCESS_NONE`，tick 末尾统一算 band 并显式更新可见性，保证同 tick 生效、不受渲染帧率影响。服务端与客户端共用同一份墙体线段：服务端做保密射线判定，客户端 occluder 只做视觉。**回退预案**：若 4.8 stable 双同步器 PoC 失败，改 `rpc_id()`/`send_bytes()` 逐客户端自建 payload，L0 不发任何包，契约不降级。
 - **同步**：30Hz 固定步长；本地玩家预测 + 和解，远端实体插值（落后 100ms）；`band` 服务端下发；异常/AI/经济/任务不预测。
 - **连锁危机架构**：信号事件总线 `SignalBus` + 数据驱动规则——环境产生 Signal，异常订阅并产出新 Signal，AI 消费 Signal，物品 modifiers 改参数；每 tick 固定处理顺序（输入→环境→异常→AI→交互/任务→广播），`maxCascadeDepth` 防无限递归。
-- **渲染**：半分辨率遮罩 RenderTexture 加性合成 ≤4 光源 → shader 量化 L0/L1/L2；raycasting 可见多边形；帧预算（16.6ms）光照 ≤2ms、raycast ≤1ms、反光/贴花 ≤0.5ms，可降级。
-- 完整目录结构与编码标准见 `docs/architecture/overview.md` §7–8；通信协议见 `docs/protocol.md`。
+- **渲染（Godot 2D 管线）**：SubViewport 半分辨率离屏遮罩 + ViewportTexture → 全屏 canvas_item shader 统一量化 L0/L1/L2（量化必须在合成后的全屏 shader 做，逐光源 `light()` 回调阈值化会让三档边界错位）；视线遮挡用原生 `LightOccluder2D`（可选自算多边形）；手电锥形走"离屏遮罩直画"（锥角/射程来自服务端 LightState 权威）；滚动 UV 反光层用 shader。帧预算目标值（**未实测，不作承诺**）光照 ≤2ms / raycast ≤1ms / 反光贴花 ≤0.5ms，降级链遮罩分辨率→射线数→特效层。
+- 完整目录结构、编码标准与可见性算法见 `docs/architecture/overview.md`；通信协议与知识缺口 K1–K10 见 `docs/protocol.md`。
 
 ---
 
@@ -216,7 +225,7 @@
 | **team-lead**（游承峰） | 编排主理人 | 阶段诊断、团队组建、跨成员约束收口、立项方案汇编、质量门、版本控制 | 进度统筹、质量门、交付汇编、向你汇报 |
 | **design-strategist**（文策渊） | 创意/策划/系统/叙事/UX | `concept.md`、`gdd/core-systems.md` | GDD 细化、UX 规格、设计评审、范围检查、Playtest 设计 |
 | **engineering-lead**（程基岩） | 技术方向/主程/网络/AI/性能/DevOps | `architecture/tech-selection.md`、`architecture/overview.md`、`protocol.md`、`architecture/risks.md` | 架构落地、ADR、Epic/Story 拆分、原型、性能优化、部署 |
-| **art-director**（林绘澄） | 美术方向/视觉身份/技术美术/可访问性 | `art/visual-direction.md` v0.4 | 美术圣经、资产规格、光照 shader 方案、可访问性分级 |
+| **art-director**（林绘澄） | 美术方向/视觉身份/技术美术/可访问性 | `art/visual-direction.md` v0.6（Godot 管线） | 美术圣经、资产规格、光照 shader 方案、可访问性分级 |
 | **audio-director**（阮和鸣） | 音乐/音效/混音/音频实现 | 立项阶段暂未调度（音效字幕边界已由三方约定预留） | Vertical Slice 起接入：音效字幕文案、声音设计 |
 | **quality-lead**（严守真） | 测试策略/用例/烟雾/回归/Playtest | 立项阶段暂未调度（验收标准已由策划定义） | 测试框架脚手架、用例、烟雾测试、≥3 轮 Playtest、最终 QA 门控 |
 | **release-ops-lead**（路远行） | 发布/构建/版本/本地化/Live Ops | 立项阶段暂未调度 | 上线清单、补丁说明、部署运维、反馈迭代闭环 |
@@ -243,21 +252,22 @@
 
 ## 10. 主要技术风险
 
-> 汇总自各成员文档的专业判断；`docs/architecture/risks.md` 正在收尾，落盘后本文同步核对。
+> 汇总自各成员文档的专业判断；完整登记册见 `docs/architecture/risks.md`（B 路线版，含影响/概率/触发条件/缓解/预警信号）。**前提事实：本机未安装 Godot，所有引擎运行时结论尚未实测。**
 
 | 风险 | 影响 | 缓解措施 |
 |---|---|---|
-| **多人同步正确性** | 最高风险。状态不一致、预测和解错误会直接毁掉核心体验 | 共享 `step()` 纯函数 + 确定性单测；`@colyseus/testing` 双客户端同步测试；Playwright 双开 E2E |
-| **可见性判定与画面表现错位** | 服务端判 L1 但客户端 shader 算成 L0（有数据却全黑）或反向露细节 | `band` 服务端每 tick 计算并下发，客户端不自行推导；画面遮罩不承担保密职责 |
+| **多人同步正确性** | 最高风险。状态不一致、预测和解错误会直接毁掉核心体验 | 共享 `step()` 纯函数 + 确定性单测；headless 双客户端集成测试收敛；协议 schema 校验脚本 |
+| **Godot 可见性裁剪自建（B 路线最大新增风险）** | 无 Colyseus `StateView`，若双 `MultiplayerSynchronizer` + `MultiplayerSpawner` 逐 peer 可见性在 4.8 行为不符，可能 L0 仍下发/生成、L1 混入 L2 字段 | 阶段③ P0 PoC：验证 L0 不下发、L1 仅 stub、band 同 tick；失败则启用 `rpc_id()`/`send_bytes()` 逐客户端 payload 回退，L0 不发任何包，契约不降级 |
+| **可见性判定与画面表现错位** | 服务端判 L1 但客户端 shader 算成 L0（有数据却全黑）或反向露细节 | `band` 服务端每 tick 计算并下发、客户端只消费不推导；量化在合成后全屏 shader 做（非逐光源 `light()`）；画面遮罩不承担保密职责 |
 | **异常系统复杂度失控** | 组合爆炸、连锁递归、认知过载 | 数据驱动规则 + `SignalBus`；`maxCascadeDepth` 硬限制；每异常至少两个系统交互但每局限制新规则数 |
-| **Phaser 4 / Colyseus 0.18 版本新 API** | 发布于 2026 年，训练数据旧 API 多，AI 易写错 | 仓库内钉死版本 + 官方 `llms.txt`/skill 留档 + 薄封装层集中协议调用；Phaser 可回退 3.90 |
-| **Colyseus 0.18 断线重连 API 细节** | 官方文档相应页 404，精确 API 待核实 | 落地前以仓库内 `llms.txt`/迁移指南核对，`protocol.md` 相关段落已按"设计意图"标注 |
-| **2D 光照/raycasting 性能** | 4 光源遮罩 + raycast 每帧开销，联机下放大 | 半分辨率遮罩、≤4 光源、射线数自适应、视口外剔除；帧预算 ≤3.5ms；降级顺序遮罩→射线→特效 |
-| **服务端部署与运维** | 真实玩家联机的稳定性、数据安全 | 单进程 + Docker Compose + Caddy TLS + 每日备份 + 健康检查；上线前单独评审服务器所在地与数据留存责任 |
-| **测试覆盖** | 无证据的"完成"不可信 | 三层测试（单元/集成/E2E）+ 类型门；每个 Story 附测试证据路径；CI 自动跑 |
-| **L1 剪影下合作依赖**（策划侧新识别） | L1 Stub 不含血量/状态字段，若不做两项硬依赖，救援与噤声偶手势合作机制直接失效 | 硬依赖 A：倒地/被困姿态作为独立剪影 id 随 Stub 下发；硬依赖 B：预设信号手势（4–6 种）编码为剪影 id 子集，L1 可读；均复用既有 `silhouetteId` 字段、不新增字段。在三方评审定死并请技术侧评估，列为第一阶段任务 |
+| **Godot 4.8 / gdUnit4 新版本知识缺口** | 4.8 于 2026-12-10 发布，本机未安装；gdUnit4 CI 用 4.8.dev7；网络 API 已核实但行为未实测，AI 易写出静默失效代码 | 钉死 Godot 4.8 stable + 版本参考留档；K1–K10 知识缺口逐项 PoC（见 `protocol.md` §7）；未核实 API 按"设计意图"标注 |
+| **ENet 不支持 Web（D2' 需重开）** | 浏览器 Web 导出无法连接，与 A 路线"先 Web"分发假设冲突 | MVP 按 PC 原生推进不受影响；若需 Web 则新增 `WebSocketMultiplayerPeer` 通道（4.8 已核实存在）做专项 PoC；公开试玩前请你拍板 |
+| **2D 光照性能（未实测不承诺）** | 离屏 pass + occluder 数量/滤镜 + viewport 分辨率改变开销，原 Phaser 预算数字不适用 | 半分辨率遮罩、≤4 光源、射线数自适应、视口外剔除；目标值仅作目标；降级链遮罩→阴影滤镜→射线→特效；art-director 在可视环境分项计时 |
+| **服务端部署与运维（2 进程）** | Godot dedicated server + Python sqlite3 旁路，比 A 路线多一进程；真实玩家联机的稳定性与数据安全 | 每日备份 + 恢复演练 + 健康检查；上线前单独评审服务器所在地与数据留存责任 |
+| **测试覆盖（B 路线短板）** | 无 GUI 自验证闭环更重，无证据的"完成"不可信 | gdUnit4 单元 + headless 双客户端集成 + schema 校验 + 语法门；每个 Story 附测试证据路径；CI 强制 |
+| **L1 剪影下合作依赖** | L1 Stub 不含血量/状态字段，若不做两项硬依赖，救援与噤声偶手势合作机制直接失效 | 已定案：倒地/被困为服务端权威姿态、六类手势走 `silhouetteId` 资源键、身份徽记 `identityMark` 正交叠加；均不新增字段。列为第一阶段任务 8 |
 
-> 完整 15 条风险（含影响/概率/触发条件/缓解/预警信号）见 `docs/architecture/risks.md`；上述为跨成员一致性收口后的重点摘要。
+> 完整风险清单见 `docs/architecture/risks.md`；上述为跨成员一致性收口后的重点摘要。
 
 ---
 
@@ -267,34 +277,36 @@
 
 ### 11.1 执行前置（本次确认后立即执行）
 
-1. 产品负责人总体确认本方案（尤其是第 12 节需拍板项）。
-2. 初始化工程骨架：`npm workspaces`（shared/server/client）、`tsconfig.base.json`（strict）、`.github/workflows/ci.yml`、目录结构按 `overview.md` §7。
-3. 建立 `docs/DECISIONS.md`（决策记录）、`docs/ROADMAP.md`、`docs/TESTING.md`、`docs/TASKS.md` 与 `README.md`。
-4. 钉版本：Colyseus 0.18.x、Phaser 4.3.x；把官方 `llms.txt`/skill 与迁移指南放入 `docs/engine-reference/colyseus/`。
-5. 提交初始版本到 `LOAFER288/Anomaly-Recovery-Bureau` 仓库（origin 已关联）。
+1. 产品负责人总体确认本方案（D1 已定 B；D2' 分发形态需在公开试玩前拍板）。
+2. **安装 Godot 4.8 stable + 导出模板**（免费下载、无账号）——这是过技术门的硬前提，本机目前未安装。
+3. 初始化工程骨架：`res://game/shared` / `server` / `client` 目录、`project.godot`、gdUnit4 测试配置、CI 脚本，目录结构按 `overview.md` §7。
+4. 建立 Python sqlite3 旁路持久化服务骨架（事务 + 幂等键）；钉死 Godot 4.8 stable 版本并把已核实 API 与 K1–K10 知识缺口留档在 `docs/engine-reference/godot/`。
+5. 知识管理文档已建立（README/AGENTS/ROADMAP/DECISIONS/TESTING/TASKS）；确保无残留 A 路线措辞。
 
-### 11.2 第一批工程任务（按依赖排序）
+### 11.2 第一批工程任务（按依赖排序，B 路线）
 
 | 序 | 任务 | 负责成员 | 验收证据 |
 |---|---|---|---|
-| 1 | 共享层协议 schema + 世界状态定义 + seeded RNG | engineering-lead | `tests/unit/world/determinism.test.ts` 通过 |
-| 2 | Colyseus `RaidRoom` 骨架：加入/离开/30Hz step/输入缓冲 | engineering-lead | `@colyseus/testing` 两客户端加入并各自移动，状态收敛 |
-| 3 | 移动本地预测 + 和解 + 远端插值最小实现 | engineering-lead | Playwright 双上下文移动，最终状态一致 + 截图 |
-| 4 | StateView 三档可见性裁剪 PoC（L0 不下发 / L1 stub / L2 完整） | engineering-lead | 集成测试：伪造客户端在 L0 区域读不到实体数据 |
-| 5 | 光照遮罩 + raycasting 可见多边形 PoC（单光源→4 光源） | engineering-lead + art-director | 帧预算断言（光照 ≤2ms / raycast ≤1ms）+ 视觉截图 |
-| 6 | 异常规则引擎 PoC：数据驱动定义 + SignalBus + 2 个异常 | engineering-lead | Vitest 规则快照 + 连锁深度限制测试 |
-| 7 | 关键操作防作弊校验（回收/撤离意图越权拒绝） | engineering-lead | 集成测试：越距/越权意图被拒且记审计 |
-| 8 | L1 剪影合作硬依赖：倒地姿态 + 预设信号手势剪影（复用 `silhouetteId`） | engineering-lead + design-strategist + art-director | 三方评审定死剪影 id 清单；集成测试断言两类姿态在 L1 下随 stub 下发 |
+| 0 | 安装 Godot 4.8 stable + 导出模板，跑通 headless 语法门 | engineering-lead | `godot --headless --script X --check-only` 通过 |
+| 1 | 共享层协议 schema + 世界状态定义 + seeded RNG（纯 GDScript 值类型） | engineering-lead | gdUnit4 确定性单测（`step()` 同输入同结果） |
+| 2 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | headless 双客户端加入并各自移动，状态收敛 |
+| 3 | 移动本地预测 + 和解 + 远端插值最小实现 | engineering-lead | headless 双客户端最终状态一致断言 |
+| 4 | **可见性裁剪 PoC（B 路线最关键）**：双 `MultiplayerSynchronizer` + spawner，L0 不下发 / L1 stub / L2 完整、band 同 tick | engineering-lead | 集成测试断言 L0 客户端节点树无实体、无字段包；失败则启用 rpc_id 回退 |
+| 5 | 光照遮罩 + LightOccluder2D 可见多边形 PoC（SubViewport 离屏 + 全屏 shader 量化） | engineering-lead + art-director | 视觉截图 + 分项计时（目标值，不作承诺）；art-director 在可视环境验证 |
+| 6 | 异常规则引擎 PoC：数据驱动定义 + SignalBus + 2 个异常 | engineering-lead | gdUnit4 规则快照 + 连锁深度限制测试 |
+| 7 | 关键操作防作弊校验（回收/撤离意图越权拒绝）+ 结算幂等 | engineering-lead | 集成测试：越距/越权意图被拒且记审计；重复 extractionId 只结算一次 |
+| 8 | L1 剪影合作机制：服务端权威倒地姿态 + 六类手势剪影（`silhouetteId` 资源键 + `identityMark` 正交） | engineering-lead + design-strategist + art-director | 剪影注册表定稿；集成测试断言姿态/手势在 L1 随 stub 下发；六手势可辨识度截图证据 |
 
-> 任务 8 是"合作有意义"这条 MVP 硬门槛的前置条件——若 L1 下读不出队友求助与手势，救援与噤声偶机制不成立，必须在阶段④试玩前解决。
+> 任务 4 是 B 路线最大新增风险的技术门，任务 8 是"合作有意义"MVP 硬门槛的前置条件——两者必须在阶段④试玩前解决。
 
 ### 11.3 第一阶段验收标准（技术门）
 
-- [ ] `tsc --noEmit` 通过；三层测试在 CI 全绿。
+- [ ] Godot 4.8 stable 安装完成，headless 语法门与 gdUnit4 全绿。
 - [ ] 2–4 人可稳定进入同一房间、移动同步无明显错误（可验证成果，非代码存在）。
-- [ ] StateView 裁剪经测试证明 L0 区域实体数据不下发（防透视成立）。
-- [ ] 光照/raycast 在帧预算内，有截图与性能采样证据。
-- [ ] 异常规则引擎可数据驱动新增异常，连锁有界。
+- [ ] 可见性裁剪经测试证明 L0 区域实体数据不下发（防透视成立）、L1 仅 stub、band 同 tick。
+- [ ] 光照/occluder 有视觉截图与分项计时证据（目标值，未实测项标注"未验证"）。
+- [ ] 异常规则引擎可数据驱动新增异常，连锁有界；关键操作防作弊与结算幂等通过。
+- [ ] K1–K10 知识缺口逐项有 PoC 结论或明确标注"未验证"。
 - [ ] 上述每条都有测试证据文件路径；未实际运行的项明确标注"未验证"。
 
 ### 11.4 阶段交接
@@ -307,25 +319,29 @@
 
 > 按你的委托，普通技术决策专家团已自行承担并记录。以下为**真正需要你拍板**的事项；未列出的均已在授权范围内自主推进。
 
-### 12.1 重大决策（影响整体方向，建议本次确认时一并拍板）
+### 12.1 重大决策
 
-| # | 决策项 | 专家团建议 | 影响 |
+| # | 决策项 | 状态 / 建议 | 影响 |
 |---|---|---|---|
-| **D1** | **整体技术路线**：A（TS + Phaser 4 + Colyseus）vs B（Godot 4 原生） | **选 A**；B 为备选 | 换路线近乎重写客户端与网络层，不可逆 |
-| **D2** | **客户端分发形态**：仅浏览器 URL / Tauri 桌面安装包 / 两者都要 | **先 Web，后 Tauri** | 影响玩家获取方式、品牌与后续 Steam 计划；不阻塞 D1 |
-| **D3** | **队伍规模重心**：MVP 打磨 2 人体验 vs 直接支持 1–4 人全谱系 | **直接支持 1–4 人**（技术已支持，验证更充分） | 影响 MVP 复杂度 |
-| **D4** | **恐怖尺度**：严格零 jump scare（默认）vs 允许少量突发声光 | **严格零 jump scare** | 影响内容边界 |
+| **D1** | 整体技术路线：A（TS+Phaser+Colyseus）vs B（Godot 4.8）vs C（Unity） | **✅ 已拍板：B（Godot 4.8 原生）**，2026-12-19 | 技术线四份文档已按 B 重写；A 转备选 |
+| **D2'** | **客户端分发形态（B 路线需重开）**：PC 原生 only / 还是也要 Web | **待拍板**；MVP 建议 PC 原生（ENet 走 UDP，Web 导出无法连接，须加 `WebSocketMultiplayerPeer` 专项 PoC） | 影响玩家获取方式、Steam 路径；公开试玩前拍板 |
+| **D3** | 是否引入付费托管/外部账号：Colyseus Cloud、Photon、Steam/EOS 登录 | **当前全部不引入**；B 路线下 Colyseus Cloud 已随 A 方案排除 | 持续费用、外部账号与合规义务 |
+| **D4** | 队伍规模重心：MVP 打磨 2 人 vs 直接 1–4 人全谱系 | **直接支持 1–4 人** | 影响 MVP 复杂度 |
+
+> 已拍板 D1 解除了大规模实现的阻塞。D2' 在 MVP（PC 原生）阶段不阻塞，但"公开试玩/上线"前必须拍板。
 
 ### 12.2 可延后到对应阶段拍板（不阻塞当前开发）
 
 - **死亡惩罚强度**：仅损失本局收益（友好）vs 损失部分跨局知识/装备（有分量）。建议先"仅本局损失"。
-- **对讲机形式**：游戏内语音（强社交，需 moderation）vs 文本/预设语音（低成本、无合规风险）。影响社交型玩家体验。
-- **美术方向**：色彩基调冷青灰（当前）vs 琥珀锈色；异常色具体色相（美术圣经阶段做色盲验证后定稿）；可访问性投入 Standard（建议打底）vs Comprehensive。
+- **恐怖尺度**：严格零 jump scare（当前默认）vs 允许少量突发声光。
+- **对讲机形式**：游戏内语音（强社交，需 moderation）vs 文本/预设语音（低成本、无合规风险）。
+- **美术方向（D9）**：色彩基调冷青灰（当前）vs 琥珀锈色；异常色具体色相（美术圣经阶段做色盲验证后定稿）；可访问性投入 Standard（建议打底）vs Comprehensive。换引擎不影响这三项。
 - **上线时**服务器所在地、数据留存与备份责任人（涉及真实玩家数据与隐私，上线前单独评审）。
 
-### 12.3 授权事项
+### 12.3 授权事项与专家团自决记录
 
-- **已授权并正在执行**：Git 版本控制，提交到 `https://github.com/LOAFER288/Anomaly-Recovery-Bureau`（origin 已关联，仓库为空）。
+- **已授权并正在执行**：Git 版本控制，提交到 `https://github.com/LOAFER288/Anomaly-Recovery-Bureau`（origin 已关联）。
+- **专家团低风险可逆自决**：跨局持久化采用本机 Python 3.13 + sqlite3 旁路服务（部署从 1 进程变 2 进程，无费用/无账号，可回退）。详见 `docs/DECISIONS.md`。
 - **未来需你明确授权**：引入任何付费服务/外部账号（当前全部不引入）、真实玩家试玩验证阶段的启动、正式上线与发布。
 
 ---
@@ -335,7 +351,8 @@
 1. **核心乐趣未验证**：所有设计（含 6 个异常、组合、经济公式）均为纸面设计，数值是占位。缓解：阶段④ Go/No-Go 关卡，未通过不扩大规模。
 2. **音效/QA/发布线未接入**：立项阶段 lean 评审只调了四条线。缓解：在 Vertical Slice / 打磨 / 发布阶段按 SOP 依次接入对应成员。
 3. **美术与玩法语义漂移**：L0/L1/L2、灯状态、红晕触发等已三方对齐并写入双方文档。缓解：后续任何视觉方案偏离须走对齐评审（`core-systems.md` §3.7 优先级高于一般视觉表现）。
-4. **版本新 API 不确定性**：Phaser 4 / Colyseus 0.18 均为 2026 年新版本。缓解：钉版本 + 留档官方文档 + 薄封装；重连 API 待核实后再编码。
-5. **测试环境限制**：若本地环境无法真实起浏览器/多人联机，相关项将明确标注"未验证"，不以代码存在冒充功能完成。
+4. **Godot 4.8 新版本与本机缺环境**：4.8 于 2026-12-10 发布，本机未安装 Godot，所有引擎运行时结论未实测。缓解：安装 4.8 stable 后逐项 PoC（K1–K10），钉死版本 + 留档已核实 API；未核实项按"设计意图"标注。
+5. **测试环境限制**：无 GUI/无引擎运行时，相关项明确标注"未验证"，不以代码存在冒充功能完成；光照性能与剪影可辨识度证据需有显示环境实测。
+6. **B 路线自研负担**：可见性裁剪、房间/重连、测试闭环均由自建（原 A 路线框架白送）。缓解：阶段③ P0 技术门前置验证，失败有 rpc_id 回退方案；不掩盖短板。
 
-> **下一步**：等待你对本方案的总体确认。确认后，专家团在授权范围内自主推进第 11 节第一阶段执行计划，除重大决策、真实试玩验收与无法解决的阻塞外不再逐项请示。
+> **下一步**：D1 已拍板 B，方案已按 B 路线更新完毕。等待你对本方案的总体确认（含 D2' 分发形态的方向）。确认后，专家团在授权范围内自主推进第 11 节第一阶段执行计划，除重大决策、真实试玩验收与无法解决的阻塞外不再逐项请示。

@@ -22,3 +22,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
+
+# WorkBuddy local project memory (not game source)
+.workbuddy/
