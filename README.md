@@ -79,8 +79,10 @@ HUD（最小）：相位/任务/倒计时、撤离引导条（未开窗时红字
 ## 测试与证据
 
 ```bash
-# 总回归（18 步，≈12 分钟；不含需显示环境的窗口类）
+# 总回归（19 步，≈12 分钟；不含需显示环境的窗口类）
 bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws+fullroom 三个慢项
+# 10 人排期自动玩家彩排（≈16 分钟；非真人验收样本，见 playtest/README.md §8）
+bash tests/integration/run_tenplayer_rehearsal.sh --mode=standard --out=<空目录>
 # 导出（需已安装 4.8.stable 导出模板；产物在 build/，不入库）
 godot --headless --path . --export-release "Windows Desktop" build/windows/AnomalyRecoveryBureau.exe
 godot --headless --path . --export-release "Web" build/web/index.html
@@ -93,7 +95,7 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→settle_async→settle_timeout→exit_guard→e2e→ws_transport→fullroom→reconnect | 18 步 730s 全绿（Sprint5） |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→settle_async→settle_timeout→**settle_contention**→exit_guard→e2e→ws_transport→fullroom→reconnect | 19 步 696s 全绿（Sprint6） |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI/任务/结算数值 | 127 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
@@ -106,8 +108,10 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_settle_timeout_poc.sh`（S5-1） | 结算 sidecar 挂起（代理夹具）：超时降级 SETTLED+`settleError`、SETTLE_ERROR、孤儿回收、收尾不被阻塞 | 17 断言 |
 | `run_exit_guard_poc.sh`（S5-2） | 真实 `game_client.tscn` headless 驱动：关窗被拦、Esc 浮层开/关、取消后行动继续、Enter 确认退出且不结算 | 15 断言 |
 | `run_fullroom_poc.sh`（S5-3） | 1 服务端 + 4 机器人（2A+2B）满员整局：同 tick 登载、4 路并行结算串行落账、解锁落库、无 AUDIT/ERROR、节拍偏差 | 25 断言 |
+| `run_settle_contention_poc.sh`（S6-2） | 多进程共用一本账：3 轮 × 26 并发 `settle.py` + 已落账键并发幂等重放 + 12 路并发 `unlock_grant` | 8 断言 |
+| `run_tenplayer_rehearsal.sh`（S6-3） | 10 个自动玩家按 `seed_book.json` 3 波（10/10/6 人）实跑 15 场共用一本账：排期/种子差异/逐场落账/跨局解锁 150 | 32 断言（≈16 分钟，不入 CI） |
 
-> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、exit_guard、e2e、reconnect、pred_wall、unlock_persist、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI。
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI，10 人彩排（≈16 分钟整局）也不入 CI。
 
 ## 技术栈（D1=B：Godot 4.8 原生）
 
@@ -133,10 +137,10 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 
 ## 已知限制与未验证（如实）
 
-- **10 名外部真人试玩未做**（阶段④ Go/No-Go 核心）：`docs/gdd/graybox-mvp-spec.md` §8 待执行。作者本人 2026-12-19 试玩 2 场（01 空局作废；02 中途退出：2:08、1 件浮石、未到撤离窗、未结算）仅为内部冒烟，**非盲测、不计入验收样本**，记录见 `playtest/sessions/`。
+- **10 名外部真人试玩未做**（阶段④ Go/No-Go 核心）：`docs/gdd/graybox-mvp-spec.md` §8 待执行。作者本人 2026-12-19 试玩 2 场（01 空局作废；02 中途退出：2:08、1 件浮石、未到撤离窗、未结算）仅为内部冒烟，**非盲测、不计入验收样本**，记录见 `playtest/sessions/`。10 人排期已用 **10 个自动玩家彩排**实跑通过（`playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`，32/32 PASS，15 场 26 人次共用一本账、跨局解锁 150 生效）；**彩排是流程验证，不是真人数据，不产出 Go/No-Go 结论**——真人场次材料（种子册 `playtest/seed_book.md`、主持手册 `playtest/README.md` §7）已备齐，仍待组织。
 - 灰盒简化：无门/无 toggleLight/无普通物资/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议（Δ1–Δ22 见 spec §10.2）。
 - 本地预测已接入（S3-1），但真人键鼠手感未验证（作者短局只测到拾取/手势/喊话/丢弃，未到撤离与结算）。
-- `settle.py` 已移出 tick（S4-2，WorkerThreadPool 异步 + `_settle_mutex` 串行写库）；遗留风险：sidecar 若挂起无看门狗（会拖住收尾），4 人满员并发落账/长时稳定性未压测。
+- `settle.py` 已移出 tick（S4-2，WorkerThreadPool 异步 + `_sidecar_mutex` 串行写库）；有 10s 看门狗与降级结算（S5-1，`--settle-timeout-s`）与 4 人满员/长局压测（S5-3）。多人多进程共用一本 sqlite 在 Windows WAL 下偶发 `readonly/locked`：已加 busy_timeout + 12 次瞬时错误退避重试（S6-2，`run_settle_contention_poc.sh` 8/8、10 人彩排 0 次 `SETTLE_ERROR`）——属应用层缓解，重试耗尽仍会降级。看门狗不能杀已挂起的 python 进程（`OS.execute` 无取消）；`hello` 仍同步读 `profile_unlocks`。
 - 回声潮已覆盖异常内部噪声二次放大（S4-1：`emit_filter`）；潮期内部重播增多后的听感/强度平衡未做真人试玩调平。
 - 导出模板已安装；Windows exe 与 Web 构建均已实测可加载并联机（`run_export_runtime_smoke.sh` 12/12，Chrome headless + 软件 WebGL）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。

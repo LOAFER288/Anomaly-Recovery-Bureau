@@ -53,3 +53,38 @@ Q1 犹豫过要不要继续深入/现在就走；Q2 因怕暴露/怕吵放弃过
 
 - 产品负责人（项目作者）本人的局 = **内部冒烟 / 手感校准**：作者已知全部规则，不是盲测，**不计入 10 人验收样本**；场次 ID 带 `owner` 前缀单独归档。
 - 只有事先不知道异常规则的外部真人受试者才计入 §8.4 统计；Go/No-Go 结论须基于 10 人样本数据，不用作者自测替代。
+
+## 7. 10 人排期执行表与种子册（§8.1）
+
+逐场可执行的排期见 **[seed_book.md](seed_book.md)**（机器可读：[seed_book.json](seed_book.json)；由 `python tools/playtest/make_seed_book.py` 自动生成，固定随机源可复现）。
+
+- **名单（10 人）**：A 单人组 `A1`、`A2`（各 3 局单人）；B 双人组 4 对 `P1=B1a+B1b`、`P2=B2a+B2b`、`P3=B3a+B3b`、`P4=B4a+B4b`（各 2 局）；C 四人加测 1 局复用 `B3a/B3b/B4a/B4b`（排在 P3/P4 的双人局之后）。共 **15 场 / 26 人次**。
+- **种子**：15 场 seed 互不重复；每对搭档两局、每个单人相邻两局在 §8.4 #6 的六项派生（房间数/拓扑/异常房/目标类别/停电起点/敌出生房）上至少 4 项不同（规格门槛 ≥3）；15 场目标类别分布 3–5 场/类。表内「目标类别/停电起点/敌出生房」等属局内秘密，**不要发给受试者**。
+- **共用一本账**：15 场共用同一个 `settle.sqlite3`（跨局解锁 `battery_pack` 才能带进后续场次：首登 100 → 解锁后 150）。每场用表里**不同的 `--session-start` 段**（`s_101…`、`s_201…` … `s_1501…`），保证 26 个 `sessionId` 全局唯一、账本幂等键 `(sessionId, extractionId)` 跨场不碰撞；请求文件带 PID，秒级并发多房间也不互相覆盖。
+- **每场开跑前**（以 A1_r1 为例，seed/段号查表）：
+
+```bash
+RUN_DIR="E:/my_game_gpt/Anomaly Recovery Bureau/playtest/out/2026-12-20_tenplayer"
+mkdir -p "$RUN_DIR"
+python tools/persistence/settle.py --db "$RUN_DIR/settle.sqlite3" --json '{"op":"init"}'   # 整场 run 只需一次
+godot --headless --path . -s res://game/server/raid_room_server.gd -- \
+  --port=8920 --seed=9500 --session-start=101 \
+  --db="$RUN_DIR/settle.sqlite3" > "$RUN_DIR/server_A1_r1.log" 2>&1
+```
+
+- **玩家端**：局域网内双击 `build/windows/AnomalyRecoveryBureau.exe -- --host=<主持机IP> --port=8920 --nickname=<受试者ID>`（昵称用受试者 ID，跨局解锁按昵称生效；本机默认 127.0.0.1）。主持机需放行 8920/UDP 入站；双人局只让 2 人连同一端口，4 人局上限 4 人。
+- **每场收尾**：确认服务端日志有 `DONE … reason=settled_hold outcome=extracted`；账本行数增加 = 当场人数（`python tools/persistence/settle.py --db <…> --json '{"op":"count"}'`）；随后做 §2 访谈/§8.2 编码/§8.5 记录，归档 `playtest/sessions/<日期>_<场次ID>.md`（原始日志留在 `playtest/out/`，不入库）。
+- **不要**给服务端加 `--window-open/--window-close/--enemy-count/--tick-limit` 等测试覆盖参数——默认值即规范口径（准备 10s、300s 开窗、540s 关窗、听伥 1 只）。
+
+## 8. 自动玩家彩排（**不计入** §8.4 人工验收样本）
+
+在 10 名真人到场前，用 10 个自动玩家把 §8.1 的整张排期跑一遍，验证「排期/并发/共用账本/跨局解锁/种子设计」这套流水线本身：
+
+```bash
+bash tests/integration/run_tenplayer_rehearsal.sh --mode=standard --out=<空目录>   # ≈18 分钟；quick 模式仅调试调度器
+```
+
+- 做法：按 `seed_book.json` 的 3 波分波并发（波 1/2/3 = 10/10/6 人同刻在线，5/6/4 个服务端进程同时跑，每人每波至多一场）；15 场共用一本账、各自独立 `--session-start` 段；时序与真人场一致（仅 `--enemy-count=0` 保证确定性——bot 不会躲敌/救援）。
+- 断言器 `tests/integration/tenplayer_check.py` 检查：26 人次全部成功撤离并落账、SETTLE 无重复、`rows` 恰为 1..26、账本与机器人 SETTLED 合计一致、无 `AUDIT/SETTLE_ERROR/…`、解锁过的受试者后续场次首登电量 150。
+- 彩排**替代不了**真人：bot 不做 `DEC-*` 决策、不填问卷，因此 §8.4 #3/#4/#5/#6（不同决策部分）/#7 的结论仍只能来自 10 名外部真人。最近一次标准彩排记录：[rehearsals/2026-12-19_tenplayer_rehearsal.md](rehearsals/2026-12-19_tenplayer_rehearsal.md)。
+- **最近一次彩排结果（2026-12-19，`--mode=standard`）**：**32/32 PASS**，三波墙钟 323.5/322.7/322.4s、总墙钟 968.6s；15 场 26 人次全部撤离落账（机器人 rc 全 0、`SETTLE` 无重复、`rows` 1..26），共用账本 26 行合计 772，解锁 `battery_pack` 6 人（A1、A2、B1a、B2a、B3a、B4a），后续场次以 `batteryInit=150` 登录 9 人次。该轮暴露并修复了 `settle.py` 在多进程共用账本下的 `readonly/locked` 瞬时失败（最多 12 次退避重试）与断言器对逐会话 `extractionId` 的误设。**这不改变「10 名外部真人试玩仍待组织」**。

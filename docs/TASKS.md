@@ -146,3 +146,17 @@
 | S5-3 | 4 人满员并发结算 + 长局稳定性压测；兼修：撤离后输入缓冲堆积（`_handle_input` 对已撤离/已结算不入缓冲）、机器人绕航点打转（`_goto` 航点推进 + 3s 无进展换路 + 取件 9s/扫描点 7s 放弃） | ✅ | `run_fullroom_poc.sh` **25/25 PASS**（seed=7，三次整局：第 1 次修 bot 前 A1 卡死 290s 失败；第 2 次修复后 EXTRACT 4811 → 4 条 SETTLE → 暴露 `bufferOverflow`×7；第 3 次修缓冲后 EXTRACT 4911 → rows 1→4 total 20/25/40/24，s_03 解锁 `battery_pack` → PHASE_SETTLED 4971 → DONE 5270，账本 4 行合计 109，AUDIT=0，节拍偏差 0.34s；run_all 中第 4 次 EXTRACT 5261 → PHASE_SETTLED 5317 → DONE 5616，wall 187.69s，25/25）；过程如实记入 ADR-013 |
 | S5-4 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **18 步 730s 全绿**（settle_timeout 57s / exit_guard 32s / fullroom 192s / e2e 155s / ws_transport 137s / reconnect 38s；intent_settle 第 1 次瞬时启动失败重试后通过，属既有 rc=127 抖动）；fullroom 实跑 25/25（EXTRACT tick 5261 → rows 1→4 → PHASE_SETTLED 5317 → DONE 5616，wall 187.69s）；`ci.yml` 增 3 步（runner 未实跑）；gdUnit4 16/16；窗口冒烟 `run_graybox_client_smoke.sh` 复跑 PASS（新引导条入镜）；DECISIONS ADR-011/012/013、README、ROADMAP、protocol §3.6、engine-ref §15、本表、工作日志同步 |
 | S5-5 | 遗留（S6 候选） | ⏳ | **10 人外部真人试玩（阶段④ Go/No-Go，唯一待用户组织项）**；看门狗无法终止挂起的 python 进程（`OS.execute` 无取消）+ `hello` 同步读 `profile_unlocks` 待异步化；窗口真实点关闭按钮 OS 级实测与 Web 关闭标签不可拦的文案说明；HTTPS/`wss` 线上反代部署；潮期内部重播听感调平；4 人 + 听伥（`--enemy-count=1`）与同时断线压测；Firefox/Safari/移动端兼容；GitHub Actions runner 实跑 |
+
+---
+
+## Sprint6：10 人试玩排期落地 + 自动玩家彩排（2026-12-19）
+
+> 依据：产品负责人「试一下 10 人试玩吧」。10 名外部真人只能由用户组织，故本轮以 **10 个自动玩家按 §8.1 排期 15 场实跑**（彩排，不计入 §8.4 人工验收样本）验证整条流水线，并补齐真人场次可直接执行的种子册/手册；同时修复实跑暴露的共用账本并发问题。决策：ADR-014。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S6-1 | 排期种子册：`tools/playtest/seed_dump.gd` + `make_seed_book.py` → `playtest/seed_book.md/json`（15 场：A 6 单人 / B 8 双人 / C 1 四人；session-start 段 101…1501） | ✅ | 随机重启搜索第 9 次命中；§8.4 #6 六项派生差异全部 ≥4（门槛 ≥3），类别分布 4/4/3/4；`seed_book.md` §7 已写入 `playtest/README.md` |
+| S6-2 | 多服务端共账加固：服务端 `--session-start=N`（会话号段）、请求文件带 PID、`settle.py` 15s 超时 + busy_timeout + 12 次瞬时错误（locked/busy/readonly）退避重试、`_exec_sidecar_raw` 无输出重试 3 次 + 错误取尾部 400 字符 | ✅ | `run_settle_contention_poc.sh` **8/8 PASS**（3 轮 × 26 并发墙钟 1.39/1.34/1.60s，rows 1..78，total 1950，unlocks U00..U07）；standard 彩排 0 次 `SETTLE_ERROR`；ADR-014 |
+| S6-3 | 彩排调度器 + 断言器：`tests/integration/tenplayer_rehearsal.py`（按 seed_book 3 波并发、线程/进程管理、超时回收、收尾清理 req 文件）+ `tenplayer_check.py`（32 条断言）+ `run_tenplayer_rehearsal.sh` | ✅ | `--mode=standard` **32/32 PASS**，总墙钟 968.6s；三波 323.47/322.73/322.42s；26 人次全部撤离落账、rows 1..26、账本 26 行合计 772、解锁 6 昵称、后续 150 登录 9 人次；报告 `playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`。轨迹：调试 quick 2 轮 → standard 第 1 轮 18/32（readonly 失败）→ 第 2 轮 23/32（断言器误设共用 xid）→ 修断言器后同一输出目录复核 32/32 |
+| S6-4 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **19 步 696s 全绿**（新增 settle_contention 5s；settle_async 28s / settle_timeout 58s / exit_guard 32s / e2e 155s 96/96 / ws_transport 138s / fullroom 168s 25/25 / reconnect 38s 17/17）；`ci.yml` 增 settle_contention（彩排 ~16 分钟不入 CI）；DECISIONS ADR-014、README、ROADMAP、engine-ref §16（K28–K32）、playtest/README §8、本表、工作日志同步 |
+| S6-5 | 遗留（S7 候选） | ⏳ | **10 人外部真人试玩（阶段④ Go/No-Go，唯一须用户组织）**：材料已就绪（`playtest/seed_book.md`、`playtest/README.md` §7）；彩排为 bot + `--enemy-count=0` + 同机进程；`settle.py` 重试仅缓解 Windows WAL 竞争；听伥下 10 人并发/跨物理机/`wss` 未测；AI 专家团 S5 既有遗留（看门狗无法杀 python、`hello` 同步读 unlocks、OS 级关窗、潮期听感调平、CI runner 实跑、Firefox/Safari/移动端） |

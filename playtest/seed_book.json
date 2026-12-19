@@ -1,0 +1,1467 @@
+{
+  "schema": "arb.seed_book.v1",
+  "generatedDate": "2026-12-19",
+  "generatedBy": "tools/playtest/make_seed_book.py",
+  "spec": "docs/gdd/graybox-mvp-spec.md §8.1 / §8.4 #6",
+  "protocolVersion": 2,
+  "attributes": [
+    "roomCount",
+    "topology",
+    "anomalyRooms",
+    "targetCategory",
+    "blackoutOriginRoom",
+    "enemySpawnRoom"
+  ],
+  "attributeNamesCn": {
+    "roomCount": "房间数",
+    "topology": "拓扑",
+    "anomalyRooms": "异常房",
+    "targetCategory": "目标类别",
+    "blackoutOriginRoom": "停电起点",
+    "enemySpawnRoom": "敌出生房"
+  },
+  "pool": {
+    "start": 9001,
+    "size": 600
+  },
+  "selection": {
+    "attempts": 9,
+    "score": 48
+  },
+  "roster": {
+    "A": [
+      "A1",
+      "A2"
+    ],
+    "B": {
+      "P1": [
+        "B1a",
+        "B1b"
+      ],
+      "P2": [
+        "B2a",
+        "B2b"
+      ],
+      "P3": [
+        "B3a",
+        "B3b"
+      ],
+      "P4": [
+        "B4a",
+        "B4b"
+      ]
+    },
+    "C": [
+      "B3a",
+      "B3b",
+      "B4a",
+      "B4b"
+    ]
+  },
+  "sessions": [
+    {
+      "id": "A1_r1",
+      "group": "A",
+      "round": 1,
+      "chain": "A1",
+      "players": [
+        "A1"
+      ],
+      "roles": [
+        "A"
+      ],
+      "seed": 9500,
+      "sessionStart": 101,
+      "targetCategory": "echo_canister",
+      "map": {
+        "anomalyRooms": [
+          "r2",
+          "r3",
+          "r4",
+          "r5",
+          "r6"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r2",
+          "r0-r3",
+          "r0-r4",
+          "r0-r5",
+          "r1-r3",
+          "r4-r6",
+          "r5-r6",
+          "r6-r7"
+        ],
+        "enemyRoom": "r6",
+        "entryRoom": "r0",
+        "exitRoom": "r7",
+        "items": [
+          {
+            "kind": "echo_canister",
+            "roomId": "r2"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r3"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r4"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r5"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r6"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "storage",
+          "r2": "hall",
+          "r3": "hall",
+          "r4": "lab",
+          "r5": "archive",
+          "r6": "archive",
+          "r7": "exit"
+        },
+        "layout": "ring+extra",
+        "originRoom": "r1",
+        "rooms": 8,
+        "seed": 9500,
+        "targetCategory": "echo_canister",
+        "targetRooms": [
+          "r2",
+          "r5"
+        ]
+      }
+    },
+    {
+      "id": "A1_r2",
+      "group": "A",
+      "round": 2,
+      "chain": "A1",
+      "players": [
+        "A1"
+      ],
+      "roles": [
+        "A"
+      ],
+      "seed": 9067,
+      "sessionStart": 201,
+      "targetCategory": "negative_mass_stone",
+      "map": {
+        "anomalyRooms": [
+          "r2",
+          "r4",
+          "r8"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r2-r3",
+          "r3-r4",
+          "r4-r5",
+          "r4-r6",
+          "r5-r6",
+          "r6-r7",
+          "r7-r8",
+          "r8-r9"
+        ],
+        "enemyRoom": "r8",
+        "entryRoom": "r0",
+        "exitRoom": "r9",
+        "items": [
+          {
+            "kind": "echo_canister",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r2"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r4"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r4"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r8"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "archive",
+          "r2": "storage",
+          "r3": "storage",
+          "r4": "hall",
+          "r5": "hall",
+          "r6": "archive",
+          "r7": "lab",
+          "r8": "hall",
+          "r9": "exit"
+        },
+        "layout": "chain+extra",
+        "originRoom": "r1",
+        "rooms": 10,
+        "seed": 9067,
+        "targetCategory": "negative_mass_stone",
+        "targetRooms": [
+          "r2",
+          "r4"
+        ]
+      }
+    },
+    {
+      "id": "A1_r3",
+      "group": "A",
+      "round": 3,
+      "chain": "A1",
+      "players": [
+        "A1"
+      ],
+      "roles": [
+        "A"
+      ],
+      "seed": 9042,
+      "sessionStart": 301,
+      "targetCategory": "hush_doll",
+      "map": {
+        "anomalyRooms": [
+          "r3",
+          "r4",
+          "r5",
+          "r8"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r7",
+          "r1-r2",
+          "r1-r4",
+          "r1-r5",
+          "r2-r3",
+          "r3-r5",
+          "r3-r8",
+          "r5-r6"
+        ],
+        "enemyRoom": "r8",
+        "entryRoom": "r0",
+        "exitRoom": "r6",
+        "items": [
+          {
+            "kind": "hush_doll",
+            "roomId": "r3"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r4"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r5"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r8"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r8"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "hall",
+          "r2": "lab",
+          "r3": "storage",
+          "r4": "lab",
+          "r5": "hall",
+          "r6": "exit",
+          "r7": "lab",
+          "r8": "storage"
+        },
+        "layout": "branch+extra",
+        "originRoom": "r7",
+        "rooms": 9,
+        "seed": 9042,
+        "targetCategory": "hush_doll",
+        "targetRooms": [
+          "r3",
+          "r8"
+        ]
+      }
+    },
+    {
+      "id": "A2_r1",
+      "group": "A",
+      "round": 1,
+      "chain": "A2",
+      "players": [
+        "A2"
+      ],
+      "roles": [
+        "A"
+      ],
+      "seed": 9151,
+      "sessionStart": 401,
+      "targetCategory": "negative_mass_stone",
+      "map": {
+        "anomalyRooms": [
+          "r4",
+          "r5",
+          "r7"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r2",
+          "r0-r5",
+          "r1-r2",
+          "r1-r3",
+          "r1-r4",
+          "r2-r7",
+          "r3-r6"
+        ],
+        "enemyRoom": "r3",
+        "entryRoom": "r0",
+        "exitRoom": "r6",
+        "items": [
+          {
+            "kind": "echo_canister",
+            "roomId": "r4"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r4"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r5"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r7"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r7"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "archive",
+          "r2": "hall",
+          "r3": "storage",
+          "r4": "lab",
+          "r5": "storage",
+          "r6": "exit",
+          "r7": "storage"
+        },
+        "layout": "branch+extra",
+        "originRoom": "r5",
+        "rooms": 8,
+        "seed": 9151,
+        "targetCategory": "negative_mass_stone",
+        "targetRooms": [
+          "r5",
+          "r7"
+        ]
+      }
+    },
+    {
+      "id": "A2_r2",
+      "group": "A",
+      "round": 2,
+      "chain": "A2",
+      "players": [
+        "A2"
+      ],
+      "roles": [
+        "A"
+      ],
+      "seed": 9519,
+      "sessionStart": 501,
+      "targetCategory": "mirror_moss",
+      "map": {
+        "anomalyRooms": [
+          "r2",
+          "r3",
+          "r5"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r2-r3",
+          "r2-r4",
+          "r3-r4",
+          "r4-r5",
+          "r5-r6"
+        ],
+        "enemyRoom": "r5",
+        "entryRoom": "r0",
+        "exitRoom": "r6",
+        "items": [
+          {
+            "kind": "hush_doll",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r2"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r3"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r3"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r5"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "lab",
+          "r2": "storage",
+          "r3": "lab",
+          "r4": "storage",
+          "r5": "lab",
+          "r6": "exit"
+        },
+        "layout": "chain+extra",
+        "originRoom": "r1",
+        "rooms": 7,
+        "seed": 9519,
+        "targetCategory": "mirror_moss",
+        "targetRooms": [
+          "r3",
+          "r5"
+        ]
+      }
+    },
+    {
+      "id": "A2_r3",
+      "group": "A",
+      "round": 3,
+      "chain": "A2",
+      "players": [
+        "A2"
+      ],
+      "roles": [
+        "A"
+      ],
+      "seed": 9366,
+      "sessionStart": 601,
+      "targetCategory": "negative_mass_stone",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r3",
+          "r5",
+          "r6"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r2",
+          "r0-r3",
+          "r2-r4",
+          "r2-r6",
+          "r3-r4",
+          "r4-r5",
+          "r5-r6",
+          "r5-r7"
+        ],
+        "enemyRoom": "r5",
+        "entryRoom": "r0",
+        "exitRoom": "r7",
+        "items": [
+          {
+            "kind": "echo_canister",
+            "roomId": "r1"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r3"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r5"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r6"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "lab",
+          "r2": "archive",
+          "r3": "storage",
+          "r4": "archive",
+          "r5": "lab",
+          "r6": "storage",
+          "r7": "exit"
+        },
+        "layout": "ring+extra",
+        "originRoom": "r1",
+        "rooms": 8,
+        "seed": 9366,
+        "targetCategory": "negative_mass_stone",
+        "targetRooms": [
+          "r3",
+          "r6"
+        ]
+      }
+    },
+    {
+      "id": "P1_r1",
+      "group": "B",
+      "round": 1,
+      "chain": "P1",
+      "players": [
+        "B1a",
+        "B1b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9377,
+      "sessionStart": 701,
+      "targetCategory": "mirror_moss",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r3"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r2",
+          "r1-r2",
+          "r2-r3",
+          "r3-r4",
+          "r4-r5"
+        ],
+        "enemyRoom": "r4",
+        "entryRoom": "r0",
+        "exitRoom": "r5",
+        "items": [
+          {
+            "kind": "mirror_moss",
+            "roomId": "r1"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r2"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r3"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r3"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "hall",
+          "r2": "hall",
+          "r3": "archive",
+          "r4": "storage",
+          "r5": "exit"
+        },
+        "layout": "chain+extra",
+        "originRoom": "r1",
+        "rooms": 6,
+        "seed": 9377,
+        "targetCategory": "mirror_moss",
+        "targetRooms": [
+          "r1",
+          "r3"
+        ]
+      }
+    },
+    {
+      "id": "P1_r2",
+      "group": "B",
+      "round": 2,
+      "chain": "P1",
+      "players": [
+        "B1a",
+        "B1b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9488,
+      "sessionStart": 801,
+      "targetCategory": "hush_doll",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r3",
+          "r4"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r1-r3",
+          "r1-r6",
+          "r1-r8",
+          "r2-r8",
+          "r3-r4",
+          "r3-r7",
+          "r4-r5",
+          "r4-r8"
+        ],
+        "enemyRoom": "r4",
+        "entryRoom": "r0",
+        "exitRoom": "r5",
+        "items": [
+          {
+            "kind": "hush_doll",
+            "roomId": "r1"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r2"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r2"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r3"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r4"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "storage",
+          "r2": "storage",
+          "r3": "lab",
+          "r4": "lab",
+          "r5": "exit",
+          "r6": "lab",
+          "r7": "archive",
+          "r8": "archive"
+        },
+        "layout": "ring+extra",
+        "originRoom": "r6",
+        "rooms": 9,
+        "seed": 9488,
+        "targetCategory": "hush_doll",
+        "targetRooms": [
+          "r1",
+          "r2"
+        ]
+      }
+    },
+    {
+      "id": "P2_r1",
+      "group": "B",
+      "round": 1,
+      "chain": "P2",
+      "players": [
+        "B2a",
+        "B2b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9431,
+      "sessionStart": 901,
+      "targetCategory": "hush_doll",
+      "map": {
+        "anomalyRooms": [
+          "r3",
+          "r4",
+          "r5"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r2-r3",
+          "r3-r4",
+          "r4-r5",
+          "r5-r6"
+        ],
+        "enemyRoom": "r5",
+        "entryRoom": "r0",
+        "exitRoom": "r6",
+        "items": [
+          {
+            "kind": "hush_doll",
+            "roomId": "r3"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r3"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r4"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r5"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r5"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "storage",
+          "r2": "hall",
+          "r3": "archive",
+          "r4": "lab",
+          "r5": "lab",
+          "r6": "exit"
+        },
+        "layout": "chain",
+        "originRoom": "r1",
+        "rooms": 7,
+        "seed": 9431,
+        "targetCategory": "hush_doll",
+        "targetRooms": [
+          "r3"
+        ]
+      }
+    },
+    {
+      "id": "P2_r2",
+      "group": "B",
+      "round": 2,
+      "chain": "P2",
+      "players": [
+        "B2a",
+        "B2b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9202,
+      "sessionStart": 1001,
+      "targetCategory": "echo_canister",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r3"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r2",
+          "r0-r5",
+          "r1-r2",
+          "r1-r3",
+          "r3-r4",
+          "r4-r5",
+          "r4-r6"
+        ],
+        "enemyRoom": "r3",
+        "entryRoom": "r0",
+        "exitRoom": "r6",
+        "items": [
+          {
+            "kind": "echo_canister",
+            "roomId": "r1"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r1"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r2"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r3"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "hall",
+          "r2": "storage",
+          "r3": "lab",
+          "r4": "archive",
+          "r5": "lab",
+          "r6": "exit"
+        },
+        "layout": "ring+extra",
+        "originRoom": "r2",
+        "rooms": 7,
+        "seed": 9202,
+        "targetCategory": "echo_canister",
+        "targetRooms": [
+          "r1",
+          "r3"
+        ]
+      }
+    },
+    {
+      "id": "P3_r1",
+      "group": "B",
+      "round": 1,
+      "chain": "P3",
+      "players": [
+        "B3a",
+        "B3b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9416,
+      "sessionStart": 1101,
+      "targetCategory": "echo_canister",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r4"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r1-r3",
+          "r1-r4",
+          "r3-r5"
+        ],
+        "enemyRoom": "r2",
+        "entryRoom": "r0",
+        "exitRoom": "r5",
+        "items": [
+          {
+            "kind": "echo_canister",
+            "roomId": "r1"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r2"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r4"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r4"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "storage",
+          "r2": "hall",
+          "r3": "archive",
+          "r4": "lab",
+          "r5": "exit"
+        },
+        "layout": "branch",
+        "originRoom": "r2",
+        "rooms": 6,
+        "seed": 9416,
+        "targetCategory": "echo_canister",
+        "targetRooms": [
+          "r1",
+          "r2"
+        ]
+      }
+    },
+    {
+      "id": "P3_r2",
+      "group": "B",
+      "round": 2,
+      "chain": "P3",
+      "players": [
+        "B3a",
+        "B3b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9155,
+      "sessionStart": 1201,
+      "targetCategory": "hush_doll",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r3",
+          "r4"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r2-r3",
+          "r3-r4",
+          "r4-r5"
+        ],
+        "enemyRoom": "r4",
+        "entryRoom": "r0",
+        "exitRoom": "r5",
+        "items": [
+          {
+            "kind": "mirror_moss",
+            "roomId": "r1"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r2"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r3"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r4"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "hall",
+          "r2": "lab",
+          "r3": "storage",
+          "r4": "storage",
+          "r5": "exit"
+        },
+        "layout": "chain",
+        "originRoom": "r1",
+        "rooms": 6,
+        "seed": 9155,
+        "targetCategory": "hush_doll",
+        "targetRooms": [
+          "r3",
+          "r4"
+        ]
+      }
+    },
+    {
+      "id": "P4_r1",
+      "group": "B",
+      "round": 1,
+      "chain": "P4",
+      "players": [
+        "B4a",
+        "B4b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9486,
+      "sessionStart": 1301,
+      "targetCategory": "echo_canister",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r3",
+          "r7",
+          "r8"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r3",
+          "r1-r2",
+          "r2-r3",
+          "r3-r4",
+          "r4-r5",
+          "r5-r6",
+          "r6-r7",
+          "r7-r8",
+          "r8-r9"
+        ],
+        "enemyRoom": "r8",
+        "entryRoom": "r0",
+        "exitRoom": "r9",
+        "items": [
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r1"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r3"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r7"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r7"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r8"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "storage",
+          "r2": "storage",
+          "r3": "lab",
+          "r4": "lab",
+          "r5": "hall",
+          "r6": "hall",
+          "r7": "hall",
+          "r8": "lab",
+          "r9": "exit"
+        },
+        "layout": "chain+extra",
+        "originRoom": "r1",
+        "rooms": 10,
+        "seed": 9486,
+        "targetCategory": "echo_canister",
+        "targetRooms": [
+          "r7"
+        ]
+      }
+    },
+    {
+      "id": "P4_r2",
+      "group": "B",
+      "round": 2,
+      "chain": "P4",
+      "players": [
+        "B4a",
+        "B4b"
+      ],
+      "roles": [
+        "A",
+        "B"
+      ],
+      "seed": 9148,
+      "sessionStart": 1401,
+      "targetCategory": "negative_mass_stone",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r2",
+          "r4",
+          "r5"
+        ],
+        "edges": [
+          "r0-r1",
+          "r0-r4",
+          "r1-r2",
+          "r2-r3",
+          "r2-r5",
+          "r3-r5"
+        ],
+        "enemyRoom": "r5",
+        "entryRoom": "r0",
+        "exitRoom": "r3",
+        "items": [
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r1"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r2"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r4"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r5"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r5"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "lab",
+          "r2": "lab",
+          "r3": "exit",
+          "r4": "storage",
+          "r5": "hall"
+        },
+        "layout": "branch+extra",
+        "originRoom": "r4",
+        "rooms": 6,
+        "seed": 9148,
+        "targetCategory": "negative_mass_stone",
+        "targetRooms": [
+          "r1",
+          "r4"
+        ]
+      }
+    },
+    {
+      "id": "C_q1",
+      "group": "C",
+      "round": 1,
+      "chain": "C",
+      "players": [
+        "B3a",
+        "B3b",
+        "B4a",
+        "B4b"
+      ],
+      "roles": [
+        "A",
+        "B",
+        "A",
+        "B"
+      ],
+      "seed": 9463,
+      "sessionStart": 1501,
+      "targetCategory": "mirror_moss",
+      "map": {
+        "anomalyRooms": [
+          "r1",
+          "r4",
+          "r5"
+        ],
+        "edges": [
+          "r0-r1",
+          "r1-r2",
+          "r2-r3",
+          "r3-r4",
+          "r4-r5",
+          "r5-r6"
+        ],
+        "enemyRoom": "r5",
+        "entryRoom": "r0",
+        "exitRoom": "r6",
+        "items": [
+          {
+            "kind": "mirror_moss",
+            "roomId": "r1"
+          },
+          {
+            "kind": "echo_canister",
+            "roomId": "r4"
+          },
+          {
+            "kind": "negative_mass_stone",
+            "roomId": "r4"
+          },
+          {
+            "kind": "hush_doll",
+            "roomId": "r5"
+          },
+          {
+            "kind": "mirror_moss",
+            "roomId": "r5"
+          }
+        ],
+        "kinds": {
+          "r0": "entry",
+          "r1": "archive",
+          "r2": "storage",
+          "r3": "archive",
+          "r4": "hall",
+          "r5": "hall",
+          "r6": "exit"
+        },
+        "layout": "chain",
+        "originRoom": "r1",
+        "rooms": 7,
+        "seed": 9463,
+        "targetCategory": "mirror_moss",
+        "targetRooms": [
+          "r1",
+          "r5"
+        ]
+      }
+    }
+  ],
+  "diffs": [
+    {
+      "who": "A1",
+      "a": "A1_r1",
+      "b": "A1_r2",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "enemySpawnRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "A1",
+      "a": "A1_r1",
+      "b": "A1_r3",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 6
+    },
+    {
+      "who": "A1",
+      "a": "A1_r2",
+      "b": "A1_r3",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "A2",
+      "a": "A2_r1",
+      "b": "A2_r2",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 6
+    },
+    {
+      "who": "A2",
+      "a": "A2_r1",
+      "b": "A2_r3",
+      "fields": [
+        "topology",
+        "anomalyRooms",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 4
+    },
+    {
+      "who": "A2",
+      "a": "A2_r2",
+      "b": "A2_r3",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory"
+      ],
+      "diff": 4
+    },
+    {
+      "who": "P1",
+      "a": "P1_r1",
+      "b": "P1_r2",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "P2",
+      "a": "P2_r1",
+      "b": "P2_r2",
+      "fields": [
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "P3",
+      "a": "P3_r1",
+      "b": "P3_r2",
+      "fields": [
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "P4",
+      "a": "P4_r1",
+      "b": "P4_r2",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 6
+    },
+    {
+      "who": "C（四人局）",
+      "a": "P3_r1",
+      "b": "C_q1",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom",
+        "enemySpawnRoom"
+      ],
+      "diff": 6
+    },
+    {
+      "who": "C（四人局）",
+      "a": "P3_r2",
+      "b": "C_q1",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "enemySpawnRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "C（四人局）",
+      "a": "P4_r1",
+      "b": "C_q1",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "enemySpawnRoom"
+      ],
+      "diff": 5
+    },
+    {
+      "who": "C（四人局）",
+      "a": "P4_r2",
+      "b": "C_q1",
+      "fields": [
+        "roomCount",
+        "topology",
+        "anomalyRooms",
+        "targetCategory",
+        "blackoutOriginRoom"
+      ],
+      "diff": 5
+    }
+  ],
+  "categoryDist": {
+    "echo_canister": [
+      "A1_r1",
+      "P2_r2",
+      "P3_r1",
+      "P4_r1"
+    ],
+    "hush_doll": [
+      "A1_r3",
+      "P1_r2",
+      "P2_r1",
+      "P3_r2"
+    ],
+    "mirror_moss": [
+      "A2_r2",
+      "P1_r1",
+      "C_q1"
+    ],
+    "negative_mass_stone": [
+      "A1_r2",
+      "A2_r1",
+      "A2_r3",
+      "P4_r2"
+    ]
+  },
+  "rehearsalWaves": [
+    {
+      "wave": 1,
+      "sessionIds": [
+        "A1_r1",
+        "A2_r1",
+        "P1_r1",
+        "P2_r1",
+        "C_q1"
+      ],
+      "playerCount": 10
+    },
+    {
+      "wave": 2,
+      "sessionIds": [
+        "A1_r2",
+        "A2_r2",
+        "P1_r2",
+        "P2_r2",
+        "P3_r1",
+        "P4_r1"
+      ],
+      "playerCount": 10
+    },
+    {
+      "wave": 3,
+      "sessionIds": [
+        "A1_r3",
+        "A2_r3",
+        "P3_r2",
+        "P4_r2"
+      ],
+      "playerCount": 6
+    }
+  ],
+  "note": "主持者内部资料；targetCategory 等属局内秘密，勿发给受试者。"
+}

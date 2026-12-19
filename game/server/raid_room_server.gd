@@ -82,6 +82,7 @@ var nickname_unlocks: Dictionary = {}
 
 var _rng_net
 var _session_seq: int = 0
+var session_start_opt: int = 0   # S5-6（ADR-014）：多场共用同一 sqlite 时的会话号段起点（--session-start=N → 首会话 s_N）
 var transport_mode: String = "enet"   # S3-3（ADR-006）：enet（默认，UDP）| ws（WebSocket，供浏览器/Web 导出客户端）
 
 
@@ -114,12 +115,17 @@ func _initialize() -> void:
 			transport_mode = text.substr(12)
 		elif text.begins_with("--enemy-count="):
 			enemy_count_opt = int(text.substr(14))
+		elif text.begins_with("--session-start="):
+			session_start_opt = int(text.substr(16))
 	if db_path == "":
 		db_path = OS.get_temp_dir().path_join("arb_raid_room/settle.sqlite3")
 	if settle_script_path == "":
 		settle_script_path = ProjectSettings.globalize_path("res://tools/persistence/settle.py")
 	if battery_init_opt > 0.0:
 		_battery_init = battery_init_opt
+	if session_start_opt > 0:
+		_session_seq = session_start_opt - 1
+		print("[SERVER] SESSION_BLOCK start=", session_start_opt, " first=s_", "%02d" % session_start_opt)
 
 	var opts: Dictionary = {"battery_init": _battery_init}
 	if window_open_s >= 0.0:
@@ -669,7 +675,8 @@ func _build_failed_summary(sid: String, carried: Array) -> Dictionary:
 
 func _write_sidecar_request(request: Dictionary) -> String:
 	_settle_call_count += 1
-	var request_path: String = "%s.req_%d.json" % [db_path, _settle_call_count]
+	# S5-6（ADR-014）：多服务端进程可共用同一 sqlite（10 人试玩多场并发/连续落账）→ 请求文件名带 PID，避免互相覆盖。
+	var request_path: String = "%s.req_%d_%d.json" % [db_path, OS.get_process_id(), _settle_call_count]
 	var file := FileAccess.open(request_path, FileAccess.WRITE)
 	if file == null:
 		return ""
@@ -680,14 +687,27 @@ func _write_sidecar_request(request: Dictionary) -> String:
 
 static func _exec_sidecar_raw(args: PackedStringArray) -> Dictionary:
 	# 只做进程调用 + JSON 解析（不访问节点/场景树），可安全在 WorkerThreadPool 线程执行。
-	var output: Array = []
-	var code: int = OS.execute("python", args, output, true)
+	# S5 观察（见 ADR-014）：本机曾出现一次「python 进程启动即失败、stdout/stderr 全空」的瞬时故障
+	#   → 这里只对「无任何输出」的失败重试（≤3 次，退避 120ms/240ms）；有输出的失败为业务结果，直接返回。
+	#   settle / unlock_grant / unlocks 均幂等，重试不改变语义。
+	var code: int = -1
 	var stdout: String = ""
-	for i in range(output.size()):
-		stdout += str(output[i])
-	stdout = stdout.strip_edges()
+	for attempt in range(3):
+		var output: Array = []
+		code = OS.execute("python", args, output, true)
+		stdout = ""
+		for i in range(output.size()):
+			stdout += str(output[i])
+		stdout = stdout.strip_edges()
+		if code == 0 or stdout != "":
+			break
+		OS.delay_msec(120 * (attempt + 1))
 	if code != 0:
-		return {"ok": false, "error": stdout.substr(0, 300), "code": code}
+		# Python traceback 的异常类型与消息在末尾 → 取输出尾部（而不是开头）写入 SETTLE_ERROR/PERSIST_ERROR。
+		var err_text: String = stdout.substr(max(0, stdout.length() - 400))
+		if err_text == "":
+			err_text = "sidecar_spawn_failed code=%d" % code
+		return {"ok": false, "error": err_text, "code": code}
 	var parsed: Variant = JSON.parse_string(stdout)
 	if not (parsed is Dictionary):
 		return {"ok": false, "error": "invalid json from sidecar: " + stdout.substr(0, 120), "code": code}
@@ -793,6 +813,8 @@ func _complete_settle_job(job: Dictionary) -> void:
 			" missionId=", stored.get("missionId", ""))
 	else:
 		var detail: String = str(side.get("error", box.get("io_error", "settle job failed")))
+		if detail == "":
+			detail = "sidecar_failed code=%d" % int(side.get("code", -1))
 		print("[SERVER] SETTLE_ERROR session=", summary.get("sessionId", ""), " extractionId=", summary.get("extractionId", ""),
 			" detail=", detail)
 		stored = summary.duplicate(true)

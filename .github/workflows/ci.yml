@@ -90,6 +90,10 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_settle_timeout_poc.sh
+      - name: 回归：共用账本并发落账（S6-2，26 并发 settle ×3 轮 + 幂等重放 + 并发 unlock_grant，8 条断言）
+        run: |
+          set -e
+          bash tests/integration/run_settle_contention_poc.sh
       - name: 回归：退出保护与撤离引导（S5-2，真实 game_client headless 驱动，关窗/Esc/Enter，15 条断言）
         run: |
           set -e

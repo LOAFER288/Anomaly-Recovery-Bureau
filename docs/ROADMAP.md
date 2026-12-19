@@ -72,3 +72,15 @@
   - 总回归 `run_all.sh` **18 步 730s 全绿**（fullroom 25/25、exit_guard 15/15、settle_timeout 17/17、e2e 96/96、reconnect 17/17；gdUnit4 16/16；窗口冒烟复跑 PASS）；CI 同步新增 3 步（GitHub runner 仍未实跑）。
 - **下一关卡不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（`docs/gdd/graybox-mvp-spec.md` §8，唯一必须由产品负责人组织/参与的事项）；其余按授权继续。
 - S6 候选：`hello` 读 `profile_unlocks` 异步化 + sidecar 进程级超时（若 Godot 支持）；`wss` 线上反代部署；潮期听感调平；4 人 + 听伥 / 同时断线压测；Firefox/Safari/移动端；CI runner 实跑；窗口类冒烟复跑。
+
+---
+
+## 2026-12-19 深夜更新（Sprint6：10 人排期落地 + 自动玩家彩排）
+
+- 用户指示「试一下 10 人试玩吧」。10 名外部真人只能由用户组织，故本轮用 **10 个自动玩家按 §8.1 排期实跑 15 场**（3 波并发 10/10/6 人、共用一本账、各自 `--session-start` 段），**定位为彩排、不计入 §8.4 人工验收样本**。
+- **Sprint6 ✅（ADR-014）**：
+  - S6-1 排期种子册 `playtest/seed_book.md/json`：15 场种子经随机重启搜索选出，§8.4 #6 六项派生差异全部 ≥4（门槛 ≥3）、目标类别 4/4/3/4。
+  - S6-2 共用账本并发加固：服务端 `--session-start=N`、sidecar 请求文件带 PID、`settle.py` 瞬时错误（locked/busy/readonly）12 次退避重试、无输出启动失败重试 3 次与错误取尾部 traceback —— `run_settle_contention_poc.sh` **8/8 PASS**。
+  - S6-3 彩排调度器/断言器：`run_tenplayer_rehearsal.sh --mode=standard` **32/32 PASS**（总墙钟 968.6s；26 人次全部撤离落账、`rows` 1..26、账本合计 772、解锁 6 昵称、后续场次 `batteryInit=150` 登录 9 人次），报告 `playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`。
+  - S6-4 总回归 `run_all.sh` **19 步 696s 全绿**；`ci.yml` 增 settle_contention；文档同步（ADR-014、README、TASKS、engine-ref §16、playtest/README §8）。
+- **下一关卡不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（`docs/gdd/graybox-mvp-spec.md` §8）——主持材料已备齐（`playtest/seed_book.md` + `playtest/README.md` §7），待产品负责人组织；其余按授权继续。

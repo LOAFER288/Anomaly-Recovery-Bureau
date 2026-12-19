@@ -21,6 +21,7 @@ import argparse
 import json
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 FORBIDDEN_KEYS = {"anomalyType", "alertValue", "healthExact", "类型", "血量精确值"}
@@ -56,10 +57,10 @@ def _fail(message: str) -> dict:
 
 def _connect(db_path: str) -> sqlite3.Connection:
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db_path, timeout=5.0, isolation_level=None)
+    conn = sqlite3.connect(db_path, timeout=15.0, isolation_level=None)
+    conn.execute("PRAGMA busy_timeout=15000")
     conn.execute("PRAGMA journal_mode=WAL")
     conn.execute("PRAGMA synchronous=NORMAL")
-    conn.execute("PRAGMA busy_timeout=5000")
     return conn
 
 
@@ -77,6 +78,11 @@ def _contains_forbidden(value) -> bool:
     elif isinstance(value, list):
         return any(_contains_forbidden(item) for item in value)
     return False
+
+
+def _is_transient_sqlite_error(message: str) -> bool:
+    low = (message or "").lower()
+    return any(tok in low for tok in ("locked", "busy", "readonly"))
 
 
 def _validate_summary(summary) -> str | None:
@@ -220,26 +226,53 @@ def main() -> int:
         print(json.dumps(_fail("request must be an object"), ensure_ascii=False))
         return 1
 
-    conn = _connect(args.db)
-    try:
-        _ensure_schema(conn)
-        op = request.get("op", "settle")
-        if op == "init":
-            result = {"ok": True}
-        elif op == "settle":
-            result = op_settle(conn, request.get("summary"))
-        elif op == "count":
-            result = op_count(conn)
-        elif op == "get":
-            result = op_get(conn, str(request.get("sessionId", "")), str(request.get("extractionId", "")))
-        elif op == "unlock_grant":
-            result = op_unlock_grant(conn, str(request.get("nickname", "")), request.get("unlocks", []))
-        elif op == "unlocks":
-            result = op_unlocks(conn, str(request.get("nickname", "")))
-        else:
-            result = _fail(f"unknown op: {op}")
-    finally:
-        conn.close()
+    # S5-6（ADR-014）：多服务端进程共用同一 sqlite（10 人试玩多场并发 / 同刻入局）时的瞬时冲突：
+    #   - "database is locked|busy"：建表 / 切 WAL / 写事务互相排队；
+    #   - "attempt to write a readonly database"：WAL 模式下最后一个连接关闭时删除 -wal/-shm，与同时新开的连接竞争
+    #     （26 个 settle 同刻并发实测 3 轮回放：每轮 1–5 个失败，全部是这条）。
+    #   两类都按整体重试处理（重连 + 重跑幂等操作，≤12 次，退避 50ms 递增、单次封顶 350ms，最坏约 3.4s）；
+    #   其它错误（参数不合法、JSON 错、未知 op 等）照旧立即返回。
+    op = request.get("op", "settle")
+    result: dict | None = None
+    last_err: str = ""
+    for attempt in range(12):
+        conn: sqlite3.Connection | None = None
+        try:
+            conn = _connect(args.db)
+            _ensure_schema(conn)
+            if op == "init":
+                result = {"ok": True}
+            elif op == "settle":
+                result = op_settle(conn, request.get("summary"))
+            elif op == "count":
+                result = op_count(conn)
+            elif op == "get":
+                result = op_get(conn, str(request.get("sessionId", "")), str(request.get("extractionId", "")))
+            elif op == "unlock_grant":
+                result = op_unlock_grant(conn, str(request.get("nickname", "")), request.get("unlocks", []))
+            elif op == "unlocks":
+                result = op_unlocks(conn, str(request.get("nickname", "")))
+            else:
+                result = _fail(f"unknown op: {op}")
+        except sqlite3.OperationalError as exc:
+            last_err = str(exc)
+            if not _is_transient_sqlite_error(last_err):
+                raise
+            result = None
+        finally:
+            if conn is not None:
+                conn.close()
+        if result is not None:
+            err_l = str(result.get("error", ""))
+            if not result.get("ok") and _is_transient_sqlite_error(err_l):
+                last_err = err_l
+                result = None
+            else:
+                break
+        if attempt < 11:
+            time.sleep(min(0.35, 0.05 * (attempt + 1)))
+    if result is None:
+        result = _fail(f"sqlite busy after retries: {last_err}")
 
     print(json.dumps(result, ensure_ascii=False, sort_keys=True))
     return 0 if result.get("ok") else 1
