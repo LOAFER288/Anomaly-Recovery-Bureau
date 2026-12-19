@@ -54,6 +54,12 @@ const FIELD_LIGHT = ["id", "x", "y", "angle", "coneDeg", "range", "on", "intensi
 const FIELD_MISSION = ["id", "progress", "extractionOpen", "countdown"]
 const FIELD_L2_OBSERVABLE = ["x", "y", "surface", "cue", "healthBand", "flashlightOn", "alertBand", "carrying"]
 const FIELD_NOISE = ["t", "id", "tick", "directionBand", "intensity", "kind", "distortion"]
+const FIELD_INTENT = ["t", "id", "kind", "seq", "itemId", "zoneId"]
+const FIELD_ACK = ["t", "id", "ok", "reason", "tick", "extractionId"]
+const FIELD_SETTLEMENT = ["extractionId", "sessionId", "missionId", "recovered", "penalties", "total", "durabilityChanges", "serverTime"]
+const FIELD_SETTLEMENT_RECOVERED = ["itemId", "value"]
+const FIELD_SETTLEMENT_PENALTY = ["reason", "value"]
+const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture"]
 
 # ---- 禁止进入任何公共 schema 的字段（类型 / 精确值泄露面）----
 const FORBIDDEN_FIELDS = ["anomalyType", "alertValue", "healthExact", "类型", "血量精确值"]
@@ -66,6 +72,7 @@ const SILHOUETTE_IDS = [
 ]
 const LIGHT_KINDS = ["flashlight", "fluorescent", "emergency", "fake"]
 const NOISE_KINDS = ["step", "door", "device", "replay"]
+const ACK_REASONS = ["outOfRange", "cooldown", "notOwner", "invalidState", "rateLimited"]
 
 
 static func make_input(
@@ -125,6 +132,24 @@ static func is_valid_band(band: int) -> bool:
 
 static func is_forbidden_field(field: String) -> bool:
 	return field in FORBIDDEN_FIELDS
+
+
+static func make_intent(kind: String, id: int, seq: int, extra: Dictionary = {}) -> Dictionary:
+	# 纯数据构造；extra 只允许协议白名单字段（调用方负责）。
+	var out: Dictionary = {"t": MSG_INTENT, "id": id, "kind": kind, "seq": seq}
+	for key in extra.keys():
+		out[key] = extra[key]
+	return out
+
+
+static func make_ack(id: int, ok: bool, tick: int, reason: String = "", extraction_id: String = "") -> Dictionary:
+	# 失败回执只给原因码，不泄露隐藏状态；成功回执可带 extractionId。
+	var out: Dictionary = {"t": MSG_ACK, "id": id, "ok": ok, "tick": tick}
+	if not ok and reason != "":
+		out["reason"] = reason
+	if extraction_id != "":
+		out["extractionId"] = extraction_id
+	return out
 
 
 static func fields_for(message_type: String) -> Array:

@@ -39,14 +39,14 @@
 | S1-0 | 安装 Godot 4.8 stable + 导出模板，跑通 headless 语法门 | engineering-lead | ✅ | `4.8.stable.official.6b1d9928d` 已装并验证；headless 加载/语法门/class_name 注册通过（提交 2936725） |
 | S1-1 | 工程骨架（res://game/{shared,server,client}/、project.godot、gdUnit4/CI） | engineering-lead | ✅ | 骨架落盘并通过语法门；CI 与 `.godot/` 忽略已加（gdUnit4 addon 因网络未装） |
 | S1-2 | 钉 Godot 4.8 stable + 已核实 API 与 K1–K10 留档 | engineering-lead | ✅ | `docs/engine-reference/godot/README.md` 含实测记录与 K1/K2 实测结论 |
-| S1-3 | Python sqlite3 旁路持久化服务骨架（事务 + 幂等） | engineering-lead | ⬜ | 幂等单测 |
+| S1-3 | Python sqlite3 旁路持久化服务骨架（事务 + 幂等） | engineering-lead | ✅ | `tools/persistence/settle.py`：WAL + BEGIN IMMEDIATE + UNIQUE(session_id, extraction_id)；重复 settle 返回首次 summary 且 rows=1；独立复跑确认 |
 | S1-4 | 共享层协议 schema + 世界状态 + seeded RNG（纯 GDScript 值类型） | engineering-lead | ✅ | protocol/rng/world_state/step/visibility 已实现；schema 校验 51/51、17 项运行时冒烟通过；gdUnit4 单测脚本已写待装 addon 运行 |
 | S1-5 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | ✅ | 3 进程实测 PASS：两客户端加入、30Hz tick（delta=0.03333）、越权输入 clamp 审计、band=0 时 payload 无对方、恢复后收敛；`bash tests/integration/run_net_poc.sh` exit 0（`game/server/raid_server.gd` + `game/client/net_client.gd`） |
 | S1-6 | 移动预测 + 和解 + 远端插值最小实现 | engineering-lead | ✅ | 实测 PASS：确定性自检、注入 10 单位误差后 hard 和解拉回（final diff=0.00000）、远端 100ms 插值 strict_between=220/615 无越界；net 回归 + schema 51/51；`run_prediction_poc.sh` exit 0（`prediction.gd`/`remote_interpolator.gd`/`prediction_client.gd`） |
 | S1-7 | **可见性裁剪 PoC（B 路线最大风险）** | engineering-lead | ✅ | **结论：双同步器 FAIL（band=1 泄露 L2 字段）、逐客户端 send_bytes PASS（四断言全过，两客户端复现）**；主理人已独立复跑确认；决策 ADR-001 改用逐客户端 payload（提交 3419b5b） |
 | S1-8 | 光照遮罩 SubViewport + LightOccluder2D 可见多边形 PoC | engineering-lead + art-director | ⬜ | 视觉截图 + 分项计时（目标值，不承诺） |
 | S1-9 | 异常规则引擎 PoC（数据驱动 + SignalBus + 2 异常） | engineering-lead | ✅ | 28/28 断言 PASS：SignalBus 上限 64/级联深度 8 截断、回声罐记录+回放、噤声偶衰减+抑制 voice+爆音、共享冷却、脱离区域 5s、确定性签名一致、可扩展注册；`run_anomaly_poc.sh` exit 0 |
-| S1-10 | 关键操作防作弊 + 结算幂等 | engineering-lead | ⬜ | 越权意图被拒且记审计；重复 extractionId 只结算一次 |
+| S1-10 | 关键操作防作弊 + 结算幂等 | engineering-lead | ✅ | 17 条客户端断言 PASS：合法 recover ok、越距/不可见/重复 seq/超频/错误所有权各返对应原因码、不可见与不存在同码不泄露、extract 生成 extractionId、重放同幂等键返回同一 id；ledger 仅 1 行、重复提交 duplicate=true；三项回归 + schema 63/63；`run_intent_settle_poc.sh` exit 0 |
 | S1-11 | **L1 剪影合作机制**：服务端权威倒地姿态 + 六类手势剪影（silhouetteId 资源键 + identityMark 正交） | 三方 | ⬜ | 剪影注册表定稿 + L1 下发集成测试 + 六手势可辨识度截图 |
 
 ---

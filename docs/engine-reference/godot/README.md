@@ -207,3 +207,39 @@ bash tests/integration/run_anomaly_poc.sh
 
 **未验证 / 未实现**：组合规则（synergies/conflicts、冲突优先）、异常与 AI/电力/物品的联动消费者、
 真实地图尺度下的数值手感、跨房间多实例性能、网络复制（异常真实规则永不下发，仅可观察线索由后续 Story 接入）。
+
+---
+
+## 7. 意图防作弊 / 结算幂等 / sqlite 旁路实测记录（T5-S1-INTENT，2026-12-19）
+
+**文件**：`game/server/intents.gd`、`game/server/intent_server.gd`、`game/client/intent_client.gd`、
+`tools/persistence/settle.py`、`tests/integration/run_intent_settle_poc.sh`；
+协议新增 `protocol.gd::FIELD_INTENT/FIELD_ACK/FIELD_SETTLEMENT*`，CI 契约镜像同步（63/63 通过）。
+
+**实测结果（[本机实测]，exit 0）**：
+- 合法 `recover e_near` → `ok:true`，广播 `recovered` 事件；`e_s02` 同样成功。
+- 非法原因码由真实分支返回：`cooldown`（冷却内二次回收）、`rateLimited`（重复 seq / 同 tick 第二条）、
+  `outOfRange`（越距 e_far / 不可见 e_hidden / 不存在 e_missing / 越区 extract）、`notOwner`（e_owned 归 s_02）、
+  `invalidState`（结算后 phase=settled 再发意图）。
+- 不可见物品（e_hidden）与不存在物品（e_missing）返回**同一** `outOfRange`：无存在性 oracle。
+- `extract z1` → 生成 `extractionId=x_s_02_<tick>_1`，`SettlementSummary total=10`；重放同一 intent id/seq
+  返回缓存 ack（同 extractionId，客户端 `count=2`，服务端 `INTENT_REPLAY`），未二次结算。
+- sqlite：`settlement_ledger` 唯一约束 `(session_id, extraction_id)`；直接以同一幂等键重放 `settle.py`
+  → `duplicate=true, rows=1`；ledger 计数 1 条（session=s_02, total=10）。WAL + `BEGIN IMMEDIATE` 事务。
+- 回归：anomaly PoC、prediction/net PoC、schema 63/63 全部 PASS。
+
+**Godot 4.8 / 环境实测事实**：
+- `OS.execute("python", PackedStringArray([...]), output, true)` 在 headless 可用；成功时 `output.size()==1`，
+  `output[0]` 为完整 stdout（stderr 非空时可能追加在数组后续元素，本实现拼接全部元素后解析）。
+- `OS.execute` 无 stdin 参数：服务端把请求写入 `<db>.req.json`，以 `--json-file` 传给 Python（避开 Windows
+  命令行引号/中文转义问题）。
+- 同步调用子进程每次约几十毫秒，会阻塞 tick；仅 PoC 可接受，正式实现应移到线程或常驻 loopback 服务（TODO）。
+
+**环境/配置（新增，仅 docs 记录）**：
+- 依赖 `python` 在 PATH（本机 Python 3.13.14）。
+- 服务端参数：`-- --db=<sqlite 路径>`（默认 `%TEMP%/arb_intent_poc/settle.sqlite3`）、
+  `--settle-script=<py 路径>`（默认 `res://tools/persistence/settle.py` 的全局路径）。
+- 测试脚本每次运行使用唯一 DB 文件名（`settle_<pid>.sqlite3`），避免 Windows TMPDIR 反斜杠路径下 `rm` 清理失败。
+
+**未验证 / 未实现**：transfer / toggleLight / gesture 意图、重连令牌与宽限期、正式服务器把 sidecar 调用移出
+tick、多进程并发写同一 sqlite 的锁竞争压测、公开部署的认证/加密（K8）。
