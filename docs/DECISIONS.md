@@ -80,7 +80,7 @@
 
 ### ADR-002：异常规则引擎 PoC 的占位数值与实现假设（待设计侧复核）
 
-- **状态**：⚠️ 占位假设，待 design-strategist 复核（2026-12-19，S1-9 实测后）
+- **状态**：✅ 已由 design-strategist 复核并收口（2026-12-19，S2-DESIGN，见 ADR-003 与 `docs/gdd/graybox-mvp-spec.md` §9）
 - **已实现**：`signal_bus.gd`（每 tick 上限 64、级联深度 8）+ 数据驱动 `anomaly_engine.gd` + 回声罐/噤声偶两个定义；28/28 断言 PASS（确定性、规则行为、级联有界）。
 - **技术口径已统一**：`maxCascadeDepth` 起点定为 **8**（原 overview 写 64，已改）；`UNITS_PER_METER=32.0` 为占位，需与地图 cellSize 对齐。
 - **待设计确认的实现假设**（工程侧按 GDD 字面 + 合理占位做的，未擅改 GDD）：
@@ -92,3 +92,16 @@
   6. 脱离区域 5s 失效、回区域立即恢复（无滞回/无重激活冷却）。
   7. 组合规则（synergies/conflicts）未实现，留 TODO。
 - **决策人**：主理人（技术占位，非最终数值）；数值调平在阶段④试玩。
+
+### ADR-003：Sprint2 灰盒单局口径与协议 v2 增量（设计规格收口 + 主理人拍板）
+
+- **状态**：✅ 已采纳（2026-12-19，S2；设计侧 `docs/gdd/graybox-mvp-spec.md` 为灰盒唯一执行口径）
+- **ADR-002 复核结论**（design-strategist，详见 spec §9）：①失真只改呈现、不改类型、不减 AI 响应；②回声罐录音改 **latch**（取最近一条，删 `RECORD_WINDOW_S=10`）；③噤声偶 5–15s / 1.0 爆音采用；④共享冷却采用（全局 30s 只放 1 个，按 id 字典序顺延）；⑤voice 整条 drop 采用；⑥脱离 5s 采用；⑦手势改 `HOLD=24` / `CD=15`、`seen_seqs` 300 条滑窗、identityMark=会话序号；⑧cascadeDepth=8 采用。
+- **灰盒核心口径（相对 Sprint1 占位的调整）**：撤离窗口固定 t=300s 开 / t=540s 关（关窗未撤离=失败）；**登载协议**（窗口开 + 所有在线玩家在撤离区 + ≥1 站立，单人房例外，通过后全员同 tick 撤离）；任务 5 件异常（`targetCategory` 随机，带出 ≥2 且含目标 ≥1 → +20）；手电 100 电量 / 0.4 per s / 4 档（电量客户端本地推算、不进协议）；负重 `v=120×(1−0.35×clamp(W_eff,0,10)/10)×(1.2 若持浮石)`、3 槽 10kg；倒地 2 击、掉落全部携带物、2m 内 3s 救起；敌意实体「听伥」每局 1 只、刺激打分优先级与听觉/视觉公式按 spec §5；连锁停电 12s/房 不恢复、窗口开启即首跳闸；回声潮 N≥100 → 30s 重播 ×2；镜苔 0.5s 蓄能→假光 160u/0.6→2s 余辉→6s 冷却；浮石持者 ×1.2、每 5s 共振 0.30→0.80、静置 2m 内 W_eff×0.5。
+- **协议增量（PROTOCOL_VERSION 1→2）**：
+  - P1 `INTENT_KINDS` 加 `drop`；P2 `NOISE_KINDS` 扩为 `step/replay/burst/resonance/trip/tide/impact/rescue`；P3 `SettlementSummary` 加 `unlocks: string[]`（`settle.py` 同步）；P4 `mission.id = "m_recover2:<targetCategory>"`；P5 `mission.countdown` = 距下一个任务时间节点秒数。
+  - **P6（主理人拍板）**：镜苔假光源对外 payload 的 kind 映射为 `fluorescent`（服务端内部仍记 `fake`，对外契约灯 kind 仅 `flashlight/fluorescent/emergency`），避免客户端凭 kind 识破假光。
+- **其他拍板**：死亡惩罚 = 仅损失本局收益（D6 默认确认）；灰盒语音 = 预设喊话/文字产生 0.5 voice（D8 正式形式仍待产品负责人）；成长钩子 = 带出 ≥2 件解锁 `battery_pack`（初始电量 100→150，灰盒进程内按昵称持久化）。
+- **与 GDD 的简化（Δ1–Δ22）**：无门/无 toggleLight/无普通物资线索物/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议等，spec §10.2 全表；正式版再逐项补回。
+- **未验证**：灰盒真实玩家试玩（阶段④ Go/No-Go）、10 人验收（spec §8）、GPU 光照分项耗时、非 960×540 分辨率。
+- **决策人**：主理人（P1–P6、死亡惩罚、黑盒触发、灰盒语音）；设计数值由 design-strategist 负责，可调。
