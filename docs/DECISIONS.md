@@ -60,3 +60,20 @@
 | # | 事项 | 状态 | 日期 |
 |---|---|---|---|
 | C1 | Git 版本控制，远端 `LOAFER288/Anomaly-Recovery-Bureau`，origin 已关联 | 执行中 | 2026-12-19 |
+
+---
+
+## D. ADR 技术决策记录（实测驱动）
+
+### ADR-001：可见性裁剪改用逐客户端 payload（`send_bytes`），弃用双 `MultiplayerSynchronizer`
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint1 可见性 PoC 实测后）
+- **背景**：立项架构 `overview.md` §3.4 设计的可见性裁剪方案为"每实体挂 L1Sync/L2Sync 双 `MultiplayerSynchronizer` + `MultiplayerSpawner` 逐 peer 可见性"。Sprint1 用真实 Godot 4.8 headless 三进程（1 服务端 + 2 客户端）实测后，结论与设计不符。
+- **实测证据**（可复现，`bash tests/integration/run_visibility_poc.sh sync|fallback`）：
+  - 双同步器方案：band=0 确实不下发/不生成（PASS），band=2 完整（PASS），切换无残留（PASS）；但 **band=1 时客户端仍收到完整 L2 字段**（`surface=L2_SURFACE_MARKER` 等，bad_b1=9~10/10，两客户端一致）→ 违反"L1 仅 stub"契约，**不可作为信息保密边界**。
+  - `visibility_update_mode=VISIBILITY_PROCESS_NONE` 下必须先 `update_visibility(peer)` 再 `set_visibility_for(peer,bool)` 才生效；`SceneMultiplayer.peer_packet` 在 4.8 实测为两参 `(peer_id, PackedByteArray)`。
+  - 回退方案（服务端 `send_bytes(bytes, peer_id, RELIABLE, 0)`，band=0 一字节不发；客户端 `peer_packet` 收包）：四条断言全 PASS——L0 无包无节点、L1 仅 stub 九键（t/tick/band/id/stub_x/stub_y/silhouetteId/facingBand/identityMark，133B）、L2 完整字段（268B）、band 2→0 无残留。
+- **决策**：**正式路线采用逐客户端 payload**；双同步器方案作为已否决 PoC 保留证据，不在正式代码启用。跨领域契约（L0/L1/L2 三档数据授权、band 服务端每 tick 下发）**不变**。
+- **待办**：按此重写 `overview.md` §3.4 / `protocol.md` §3.3 / `risks.md` 相关条目；正式实现把 JSON 快照换紧凑二进制+差量，明确 30Hz tick 对齐与重连全量快照；修复 runner 退出码（sync 模式客户端 FAIL 但 rc=0 导致 runner 假 PASS）；修复 PoC 退出时 CanvasItem/ObjectDB 泄漏警告。
+- **未验证**：30Hz 与 replication_interval 精确对齐（K6）；真实抓包（PoC 用服务端 bytes=0 日志 + 客户端 packets=0 采样）。
+- **决策人**：主理人（据 engineering-lead 实测结论）；属低风险可逆技术决策，记录备查。

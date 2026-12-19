@@ -94,8 +94,8 @@ func _process(delta: float) -> bool:
 		last_sample = elapsed
 		_take_sample()
 	if elapsed >= 14.0:
-		_evaluate()
-		quit(0)
+		var passed: bool = _evaluate()
+		quit(0 if passed else 1)
 	return false
 
 
@@ -171,7 +171,7 @@ func _report(ok: bool, label: String) -> void:
 	print("[CLIENT] ", "PASS" if ok else "FAIL", " ", label)
 
 
-func _evaluate() -> void:
+func _evaluate() -> bool:
 	# 按观测到的 band 值断言，不依赖客户端与服务端启动时间的绝对对齐。
 	var first_present: int = -1
 	var last_present: int = -1
@@ -223,5 +223,10 @@ func _evaluate() -> void:
 		packets_at_end = int(samples[samples.size() - 1]["packets"])
 	_report(last_present >= 0 and last_present < samples.size() - 1 and packets_at_end == packets_at_last,
 		"band 2→0：实体节点被 despawn，无旧状态残留")
-	print("[CLIENT] RESULT ", "PASS" if (first_present > 0 and saw_b1 > 0 and bad_b1 == 0
-		and saw_b2 > 0 and bad_b2 == 0 and last_present < samples.size() - 1) else "FAIL")
+	var overall: bool = first_present > 0 and packets_before_first == 0 \
+		and saw_b1 > 0 and bad_b1 == 0 \
+		and saw_b2 > 0 and bad_b2 == 0 \
+		and last_present >= 0 and last_present < samples.size() - 1 \
+		and packets_at_end == packets_at_last
+	print("[CLIENT] RESULT ", "PASS" if overall else "FAIL")
+	return overall

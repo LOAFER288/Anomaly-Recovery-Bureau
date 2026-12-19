@@ -36,14 +36,14 @@
 
 | # | 任务 | 负责人 | 状态 | 验收证据 |
 |---|---|---|---|---|
-| S1-0 | 安装 Godot 4.8 stable + 导出模板，跑通 headless 语法门 | engineering-lead | ⬜ | `godot --headless --script X --check-only` 通过 |
-| S1-1 | 工程骨架（res://game/{shared,server,client}/、project.godot、gdUnit4/CI） | engineering-lead | ⬜ | 语法门与 gdUnit4 可跑 |
-| S1-2 | 钉 Godot 4.8 stable + 已核实 API 与 K1–K10 留档 | engineering-lead | ⬜ | `docs/engine-reference/godot/` |
+| S1-0 | 安装 Godot 4.8 stable + 导出模板，跑通 headless 语法门 | engineering-lead | ✅ | `4.8.stable.official.6b1d9928d` 已装并验证；headless 加载/语法门/class_name 注册通过（提交 2936725） |
+| S1-1 | 工程骨架（res://game/{shared,server,client}/、project.godot、gdUnit4/CI） | engineering-lead | ✅ | 骨架落盘并通过语法门；CI 与 `.godot/` 忽略已加（gdUnit4 addon 因网络未装） |
+| S1-2 | 钉 Godot 4.8 stable + 已核实 API 与 K1–K10 留档 | engineering-lead | ✅ | `docs/engine-reference/godot/README.md` 含实测记录与 K1/K2 实测结论 |
 | S1-3 | Python sqlite3 旁路持久化服务骨架（事务 + 幂等） | engineering-lead | ⬜ | 幂等单测 |
-| S1-4 | 共享层协议 schema + 世界状态 + seeded RNG（纯 GDScript 值类型） | engineering-lead | ⬜ | gdUnit4 确定性单测 |
+| S1-4 | 共享层协议 schema + 世界状态 + seeded RNG（纯 GDScript 值类型） | engineering-lead | ✅ | protocol/rng/world_state/step/visibility 已实现；schema 校验 51/51、17 项运行时冒烟通过；gdUnit4 单测脚本已写待装 addon 运行 |
 | S1-5 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | ⬜ | headless 双客户端加入并移动状态收敛 |
 | S1-6 | 移动预测 + 和解 + 远端插值最小实现 | engineering-lead | ⬜ | headless 双客户端最终状态一致断言 |
-| S1-7 | **可见性裁剪 PoC（B 路线最大风险）**：双 MultiplayerSynchronizer + spawner，L0 不下发/L1 stub/L2 完整、band 同 tick | engineering-lead | ⬜ | L0 客户端节点树无实体、无字段包；失败启用 rpc_id 回退 |
+| S1-7 | **可见性裁剪 PoC（B 路线最大风险）** | engineering-lead | ✅ | **结论：双同步器 FAIL（band=1 泄露 L2 字段）、逐客户端 send_bytes PASS（四断言全过，两客户端复现）**；主理人已独立复跑确认；决策 ADR-001 改用逐客户端 payload（提交 3419b5b） |
 | S1-8 | 光照遮罩 SubViewport + LightOccluder2D 可见多边形 PoC | engineering-lead + art-director | ⬜ | 视觉截图 + 分项计时（目标值，不承诺） |
 | S1-9 | 异常规则引擎 PoC（数据驱动 + SignalBus + 2 异常） | engineering-lead | ⬜ | gdUnit4 规则快照 + 连锁深度限制测试 |
 | S1-10 | 关键操作防作弊 + 结算幂等 | engineering-lead | ⬜ | 越权意图被拒且记审计；重复 extractionId 只结算一次 |

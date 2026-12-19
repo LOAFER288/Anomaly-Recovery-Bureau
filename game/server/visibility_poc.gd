@@ -105,6 +105,8 @@ func _process(delta: float) -> bool:
 			_send_payloads()
 	if total_time >= 9.5:
 		print("[SERVER] DONE")
+		if entity != null and not entity.is_inside_tree():
+			entity.free()  # fallback 实体未入树，必须显式释放，避免 CanvasItem/ObjectDB 泄漏警告。
 		quit(0)
 	return false
 

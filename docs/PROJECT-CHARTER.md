@@ -208,9 +208,9 @@ ENet 走 UDP，**浏览器 Web 导出无法连接**；MVP 按 PC 原生推进不
 
 - **四层**：客户端（Godot GDScript，场景/光照/UI）／客户端逻辑（输入采样、预测、和解、插值）／服务端权威层（Godot 4.8 dedicated server，30Hz 固定步长）／数据层（Python sqlite3 旁路 + 配置）。
 - **共享层 `res://game/shared`**（横切核心）：协议类型、世界 schema、纯函数规则、确定性 `step()`；只用纯 GDScript 值类型（Dictionary/Array/int/float/String/Vector2），不依赖 Node/Resource 做复制（`MultiplayerSynchronizer` 不支持 Object 属性同步），保证客户端与服务端同源一份逻辑。
-- **模块**：网络会话（`ENetMultiplayerPeer` + `MultiplayerAPI`，房间/大厅/邀请码/重连自建）、移动交互、异常系统、敌人 AI、环境系统、任务/撤离/结算、经济成长、**可见性裁剪 `server/visibility/`（逐客户端 band 表、L1/L2 双同步器、下发闸门）**、客户端表现、客户端网络。
+- **模块**：网络会话（`ENetMultiplayerPeer` + `MultiplayerAPI`，房间/大厅/邀请码/重连自建）、移动交互、异常系统、敌人 AI、环境系统、任务/撤离/结算、经济成长、**可见性裁剪 `server/visibility/`（逐客户端 band 表、逐客户端 payload、下发闸门）**、客户端表现、客户端网络。
 - **权威模型**：客户端只发输入与意图，永不发结果值；关键操作（回收、撤离、结算、交易）服务端校验 + 状态机 + 冷却/速率 + 幂等键（`sessionId + extractionId`），事务化；客户端永不发送结果值。
-- **可见性裁剪自建方案（B 路线最关键）**：A 路线靠 Colyseus `StateView`，Godot 自建——每个实体挂两个 `MultiplayerSynchronizer`（`public_visibility=false`）：`L1Sync` 只复制七个 stub 字段（band≥1 可见），`L2Sync` 只复制完整可观察字段（band==2 可见）；`band=0` 时两者皆不可见 → 节点不在客户端生成、无任何字段包，即"根本不下发"而非"下发后隐藏"。`visibility_update_mode=VISIBILITY_PROCESS_NONE`，tick 末尾统一算 band 并显式更新可见性，保证同 tick 生效、不受渲染帧率影响。服务端与客户端共用同一份墙体线段：服务端做保密射线判定，客户端 occluder 只做视觉。**回退预案**：若 4.8 stable 双同步器 PoC 失败，改 `rpc_id()`/`send_bytes()` 逐客户端自建 payload，L0 不发任何包，契约不降级。
+- **可见性裁剪自建方案（B 路线最关键，ADR-001 实测定案）**：A 路线靠 Colyseus `StateView`，Godot 自建。**Sprint1 实测后正式路线为逐客户端 payload**（`send_bytes(bytes, peer_id, RELIABLE, 0)`）：每 tick 服务端按 `compute_band` 为每个 peer 算每个实体的 band → band=0 一字节不发（客户端节点树无实体）；band=1 只发 stub 九键（t/tick/band/id/stub_x/stub_y/silhouetteId/facingBand/identityMark）；band=2 发完整可观察字段。实测：双 `MultiplayerSynchronizer` + spawner 方案在 4.8 下 band=1 仍泄露 L2 字段（bad_b1=9/10），**已否决**、仅作 PoC 证据保留（`docs/DECISIONS.md` ADR-001）。正式实现用紧凑二进制 + 差量，30Hz tick 对齐，重连全量快照；服务端与客户端共用同一份墙体线段（服务端做保密射线判定，客户端 occluder 只做视觉）。契约不降级。
 - **同步**：30Hz 固定步长；本地玩家预测 + 和解，远端实体插值（落后 100ms）；`band` 服务端下发；异常/AI/经济/任务不预测。
 - **连锁危机架构**：信号事件总线 `SignalBus` + 数据驱动规则——环境产生 Signal，异常订阅并产出新 Signal，AI 消费 Signal，物品 modifiers 改参数；每 tick 固定处理顺序（输入→环境→异常→AI→交互/任务→广播），`maxCascadeDepth` 防无限递归。
 - **渲染（Godot 2D 管线）**：SubViewport 半分辨率离屏遮罩 + ViewportTexture → 全屏 canvas_item shader 统一量化 L0/L1/L2（量化必须在合成后的全屏 shader 做，逐光源 `light()` 回调阈值化会让三档边界错位）；视线遮挡用原生 `LightOccluder2D`（可选自算多边形）；手电锥形走"离屏遮罩直画"（锥角/射程来自服务端 LightState 权威）；滚动 UV 反光层用 shader。帧预算目标值（**未实测，不作承诺**）光照 ≤2ms / raycast ≤1ms / 反光贴花 ≤0.5ms，降级链遮罩分辨率→射线数→特效层。
@@ -257,7 +257,7 @@ ENet 走 UDP，**浏览器 Web 导出无法连接**；MVP 按 PC 原生推进不
 | 风险 | 影响 | 缓解措施 |
 |---|---|---|
 | **多人同步正确性** | 最高风险。状态不一致、预测和解错误会直接毁掉核心体验 | 共享 `step()` 纯函数 + 确定性单测；headless 双客户端集成测试收敛；协议 schema 校验脚本 |
-| **Godot 可见性裁剪自建（B 路线最大新增风险）** | 无 Colyseus `StateView`，若双 `MultiplayerSynchronizer` + `MultiplayerSpawner` 逐 peer 可见性在 4.8 行为不符，可能 L0 仍下发/生成、L1 混入 L2 字段 | 阶段③ P0 PoC：验证 L0 不下发、L1 仅 stub、band 同 tick；失败则启用 `rpc_id()`/`send_bytes()` 逐客户端 payload 回退，L0 不发任何包，契约不降级 |
+| **Godot 可见性裁剪自建（B 路线最大新增风险）** | 无 Colyseus `StateView`。实测已坐实：双 `MultiplayerSynchronizer` 在 4.8 下 band=1 泄露 L2 字段（bad_b1=9/10），已否决 | **ADR-001 改用逐客户端 payload（`send_bytes`）**，已实测四断言全 PASS（L0 零包 / L1 仅 stub / L2 完整 / 切换无残留）；剩余风险=带宽与差量实现、30Hz 对齐（K6 未验证） |
 | **可见性判定与画面表现错位** | 服务端判 L1 但客户端 shader 算成 L0（有数据却全黑）或反向露细节 | `band` 服务端每 tick 计算并下发、客户端只消费不推导；量化在合成后全屏 shader 做（非逐光源 `light()`）；画面遮罩不承担保密职责 |
 | **异常系统复杂度失控** | 组合爆炸、连锁递归、认知过载 | 数据驱动规则 + `SignalBus`；`maxCascadeDepth` 硬限制；每异常至少两个系统交互但每局限制新规则数 |
 | **Godot 4.8 / gdUnit4 新版本知识缺口** | 4.8 于 2026-12-10 发布，本机未安装；gdUnit4 CI 用 4.8.dev7；网络 API 已核实但行为未实测，AI 易写出静默失效代码 | 钉死 Godot 4.8 stable + 版本参考留档；K1–K10 知识缺口逐项 PoC（见 `protocol.md` §7）；未核实 API 按"设计意图"标注 |
@@ -291,7 +291,7 @@ ENet 走 UDP，**浏览器 Web 导出无法连接**；MVP 按 PC 原生推进不
 | 1 | 共享层协议 schema + 世界状态定义 + seeded RNG（纯 GDScript 值类型） | engineering-lead | gdUnit4 确定性单测（`step()` 同输入同结果） |
 | 2 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | headless 双客户端加入并各自移动，状态收敛 |
 | 3 | 移动本地预测 + 和解 + 远端插值最小实现 | engineering-lead | headless 双客户端最终状态一致断言 |
-| 4 | **可见性裁剪 PoC（B 路线最关键）**：双 `MultiplayerSynchronizer` + spawner，L0 不下发 / L1 stub / L2 完整、band 同 tick | engineering-lead | 集成测试断言 L0 客户端节点树无实体、无字段包；失败则启用 rpc_id 回退 |
+| 4 | **可见性裁剪 PoC（B 路线最关键）** — ✅ 已完成（实测：双同步器 FAIL、逐客户端 payload PASS，ADR-001） | engineering-lead | 集成测试四断言全 PASS，两客户端复现（`run_visibility_poc.sh fallback`） |
 | 5 | 光照遮罩 + LightOccluder2D 可见多边形 PoC（SubViewport 离屏 + 全屏 shader 量化） | engineering-lead + art-director | 视觉截图 + 分项计时（目标值，不作承诺）；art-director 在可视环境验证 |
 | 6 | 异常规则引擎 PoC：数据驱动定义 + SignalBus + 2 个异常 | engineering-lead | gdUnit4 规则快照 + 连锁深度限制测试 |
 | 7 | 关键操作防作弊校验（回收/撤离意图越权拒绝）+ 结算幂等 | engineering-lead | 集成测试：越距/越权意图被拒且记审计；重复 extractionId 只结算一次 |
