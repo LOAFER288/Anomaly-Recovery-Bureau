@@ -47,7 +47,7 @@
 | S1-8 | 光照遮罩 SubViewport + LightOccluder2D 可见多边形 PoC | engineering-lead + art-director | ⬜ | 视觉截图 + 分项计时（目标值，不承诺） |
 | S1-9 | 异常规则引擎 PoC（数据驱动 + SignalBus + 2 异常） | engineering-lead | ✅ | 28/28 断言 PASS：SignalBus 上限 64/级联深度 8 截断、回声罐记录+回放、噤声偶衰减+抑制 voice+爆音、共享冷却、脱离区域 5s、确定性签名一致、可扩展注册；`run_anomaly_poc.sh` exit 0 |
 | S1-10 | 关键操作防作弊 + 结算幂等 | engineering-lead | ✅ | 17 条客户端断言 PASS：合法 recover ok、越距/不可见/重复 seq/超频/错误所有权各返对应原因码、不可见与不存在同码不泄露、extract 生成 extractionId、重放同幂等键返回同一 id；ledger 仅 1 行、重复提交 duplicate=true；三项回归 + schema 63/63；`run_intent_settle_poc.sh` exit 0 |
-| S1-11 | **L1 剪影合作机制**：服务端权威倒地姿态 + 六类手势剪影（silhouetteId 资源键 + identityMark 正交） | 三方 | ⬜ | 剪影注册表定稿 + L1 下发集成测试 + 六手势可辨识度截图 |
+| S1-11 | **L1 剪影合作机制**：服务端权威倒地姿态 + 六类手势剪影（silhouetteId 资源键 + identityMark 正交） | engineering-lead | ✅ | headless 实测 PASS：观察者 199 样本 stub 恰好 7 键（+信封 2 = 9）+ band=1 无 L2 字段；stand→down→trapped→stand 时间线；六手势逐一 accepted=6；identityMark 切换不变；伪造/冷却/非法/超频被拒且不泄露到 stub；回归 + schema 65/65；`run_silhouette_poc.sh` exit 0。美术可辨识度截图待 S1-8 |
 
 ---
 

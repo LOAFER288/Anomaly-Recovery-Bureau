@@ -243,3 +243,50 @@ bash tests/integration/run_anomaly_poc.sh
 
 **未验证 / 未实现**：transfer / toggleLight / gesture 意图、重连令牌与宽限期、正式服务器把 sidecar 调用移出
 tick、多进程并发写同一 sqlite 的锁竞争压测、公开部署的认证/加密（K8）。
+
+---
+
+## 8. L1 剪影合作机制实测记录（T5-S1-SILHOUETTE，2026-12-19）
+
+**文件**：`game/server/silhouette.gd`（服务端权威状态：姿态、手势、冷却、seq 去重、伪造字段拒绝）、
+`game/server/silhouette_server.gd`（ENet 8940，tick 上限 200，逐客户端 payload）、
+`game/client/silhouette_client.gd`（同一脚本启两份，由服务端 WELCOME 分配 s_01=演员 / s_02=观察者后各走一套断言）、
+`tests/integration/run_silhouette_poc.sh`。
+协议：`protocol.gd::FIELD_INTENT` 增加 `gesture`（§7 遗留的 gesture 意图在本 PoC 落地），新增
+`POSE_IDS=["pose_stand","pose_down","pose_trapped"]`、`GESTURE_IDS=[gesture_stop/follow/danger/ok/rescue/look]`；
+CI 契约镜像同步，`schema_validate.py` **65/65 通过**。
+
+**权威边界（不变量）**：
+- 姿态只由服务端 `set_pose` 写入（PoC 用 tick 30-44 s_01=down、45-59 trapped、其余 stand 的时间线驱动，客户端无入口）。
+- `silhouetteId` 只由 `silhouette_for()` 按权威状态生成：有手势返回手势键，否则 `pose_<姿态>`；倒地/被困时清空手势（姿态优先）。
+- `identityMark`（1..4）独立于姿态/手势，全程恒定。
+- `compute_band` 参数：站位 (-60,0)/(60,0) 相距 120，`farRadius=60`，`aimRange=160`/`aimConeDeg=60`，手电关闭 → 双方互为 band=1（stub）。
+
+**实测结果（[本机实测]，exit 0；连续 3 次独立运行均 PASS）**：
+- 观察者 client_b（7 条断言全 PASS）：s_01 的 stub 每帧恰好 7 字段（`id/x/y/silhouetteId/facingBand/identityMark/band`，加信封 `t/tick` 共 9 键，**199 个样本**）且 `band==1`，无任何 L2 字段；`identityMark` 恒为 1；`facingBand` ∈ 0..7；姿态时间线 stand→down→trapped→stand；六类手势逐一出现；伪造的 `pose_down`（id=461）从未写入 stub；down/trapped 相位被拒的 `gesture_rescue/follow` 未泄露到 stub。
+- 演员 client_a（18 条 ack 断言 + 1 条汇总断言全 PASS）：
+  - down 相位发 `gesture_rescue`(id 301) → `invalidState`；trapped 相位发 `gesture_rescue`(id 302) → `invalidState`；
+  - 六类合法手势 id 400..405 → 全部 `ok:true`（服务端 `accepted=6`），每次紧跟一条 id 450..455 `gesture_stop` → `cooldown`；
+  - 非法手势键 `gesture_dance`(id 460) → `invalidState`；
+  - 伪造字段（intent 自带 `silhouetteId:"pose_down"`，id 461）→ `invalidState`，服务端 `forged=true`、`forged_rejected=1`；
+  - 重复 seq 的刷屏重放（id 470 seq 32 落 `invalidState` 后 id 471 复用 seq 32）→ `rateLimited`。
+- 服务端 DONE 行：`tick=200 accepted=6 forged_rejected=1 silhouette_s01=pose_stand silhouette_s02=pose_stand`。
+- 回归（全量运行时）：intent/settle（含 sqlite 幂等 rows=1）、anomaly、prediction/net、schema 65/65 全部 PASS。
+
+**Godot 4.8 / 环境实测事实**：
+- 两个客户端可在同一 headless 进程外的独立进程连同一 ENet 服务端；按 session 区分角色，避免两份脚本漂移导致断言口径不一致。
+- 同 tick 发两条 intent 不保证被服务器分到同一 tick（ENet 分包/调度），「每 tick 限 1 条」的测试不可依赖此；跨 tick 确定性用**重复 seq** 触发 `rateLimited`（首轮曾用新 seq + 非法手势，偶发落到下一 tick 返回 `invalidState`，已改为重复 seq 消除竞态）。
+- 每 tick 的 intent 计数在 `begin_tick` 清空；`seen_seqs` 是会话级累积（PoC 未做窗口回收，正式实现需按 tick 窗口裁剪，TODO）。
+
+**与设计文档的差异 / 待复核**：
+- `GESTURE_HOLD_TICKS=8`（约 0.27s @30Hz）、`GESTURE_COOLDOWN_TICKS=10`（约 0.33s）为 PoC 占位值，GDD §3.8 未钉具体数值，需设计确认手感。
+- 伪造字段返回 `invalidState`（归入已有 5 原因码，未新增 `forged` 码）；若遥测需要区分，建议独立计数 `forged_rejected`（已实现）而非扩原因码。
+- stub 的 7 字段与 `docs/protocol.md` §3.3 L1 字段表一致；本 PoC 只断言「观察者看 s_01」的 band=1 路径，未验证「L1 观察者看 L0 实体」「L2 观察者看 L1 实体」等混合降级组合（band 计算本身由 visibility PoC §4 覆盖，但未被剪影 PoC 重新断言）。
+
+**未验证 / 未实现**：真实二值化剪影的**美术可辨识度**（本 PoC 只验证字段与状态机，不渲染像素；需美术截图评审）、L1 观察 L0 降级组合、`identityMark` 1..4 的分配策略（当前 = 会话序号）、手势持续窗的客户端表现层插值、重连后姿态恢复、多演员（>2）下的 stub 带宽实测。
+
+**复现命令**：
+```
+bash tests/integration/run_silhouette_poc.sh            # 含回归，PASS→exit 0
+SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
+```

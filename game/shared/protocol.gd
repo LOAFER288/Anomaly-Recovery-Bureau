@@ -54,12 +54,14 @@ const FIELD_LIGHT = ["id", "x", "y", "angle", "coneDeg", "range", "on", "intensi
 const FIELD_MISSION = ["id", "progress", "extractionOpen", "countdown"]
 const FIELD_L2_OBSERVABLE = ["x", "y", "surface", "cue", "healthBand", "flashlightOn", "alertBand", "carrying"]
 const FIELD_NOISE = ["t", "id", "tick", "directionBand", "intensity", "kind", "distortion"]
-const FIELD_INTENT = ["t", "id", "kind", "seq", "itemId", "zoneId"]
+const FIELD_INTENT = ["t", "id", "kind", "seq", "itemId", "zoneId", "gesture"]
 const FIELD_ACK = ["t", "id", "ok", "reason", "tick", "extractionId"]
 const FIELD_SETTLEMENT = ["extractionId", "sessionId", "missionId", "recovered", "penalties", "total", "durabilityChanges", "serverTime"]
 const FIELD_SETTLEMENT_RECOVERED = ["itemId", "value"]
 const FIELD_SETTLEMENT_PENALTY = ["reason", "value"]
 const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture"]
+const POSE_IDS = ["pose_stand", "pose_down", "pose_trapped"]
+const GESTURE_IDS = ["gesture_stop", "gesture_follow", "gesture_danger", "gesture_ok", "gesture_rescue", "gesture_look"]
 
 # ---- 禁止进入任何公共 schema 的字段（类型 / 精确值泄露面）----
 const FORBIDDEN_FIELDS = ["anomalyType", "alertValue", "healthExact", "类型", "血量精确值"]

@@ -39,7 +39,7 @@ CANONICAL: dict[str, tuple[str, ...]] = {
         "x", "y", "surface", "cue", "healthBand", "flashlightOn", "alertBand", "carrying",
     ),
     "FIELD_NOISE": ("t", "id", "tick", "directionBand", "intensity", "kind", "distortion"),
-    "FIELD_INTENT": ("t", "id", "kind", "seq", "itemId", "zoneId"),
+    "FIELD_INTENT": ("t", "id", "kind", "seq", "itemId", "zoneId", "gesture"),
     "FIELD_ACK": ("t", "id", "ok", "reason", "tick", "extractionId"),
     "FIELD_SETTLEMENT": (
         "extractionId", "sessionId", "missionId", "recovered", "penalties",
