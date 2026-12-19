@@ -5,6 +5,8 @@
 #   噪声字幕（directionBand→方位 + kind + 失真模糊，无身份）、结算面板（total/recovered/奖励/unlocks，Enter/Esc 退出）。
 #   S5-2（ADR-012）：撤离引导条（左下自身上方：未开窗警示 / 已开窗引导 / 登载中）、退出确认浮层（menu=true 时盖在最上层）、
 #   结算面板对 settleError（落账失败/超时降级）追加提示行。HUD 仍只读 model，不推导状态。
+#   S8（ADR-016）：受击红晕——model.threat={age,dir} 来自服务端 threatConfirmed（唯一触发源；声音事件不触发），
+#     四边红色渐隐叠条 + 屏幕中心朝向箭头 + 顶部方位字样，1.2s 线性衰减；只读 model，不推导。
 # 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）。
 #   内嵌原因：Web 导出/浏览器环境拿不到系统中文字体，SystemFont 会整片显示为方框（S3 实测）。不引用 server/。
 # 用法：var h = HudScript.new(); layer.add_child(h); h.set_model({...})
@@ -60,6 +62,7 @@ func _draw() -> void:
 	if settled is Dictionary and not (settled as Dictionary).is_empty():
 		_draw_settled(vs, settled)
 		return
+	_draw_threat(vs)
 	_draw_mission(vs)
 	_draw_self(vs)
 	_draw_teammates(vs)
@@ -68,6 +71,41 @@ func _draw() -> void:
 	_draw_hint(vs)
 	if bool(_model.get("menu", false)):
 		_draw_menu(vs)
+
+
+const THREAT_FLASH_S: float = 1.2
+
+
+func _draw_threat(vs: Vector2) -> void:
+	# S8（ADR-016）：受击红晕（唯一由 threatConfirmed 驱动；age>1.2s 不画）
+	var th: Variant = _model.get("threat", null)
+	if not (th is Dictionary):
+		return
+	var age: float = float((th as Dictionary).get("age", 99.0))
+	if age < 0.0 or age > THREAT_FLASH_S:
+		return
+	var dir: int = clampi(int((th as Dictionary).get("dir", 0)), 0, 7)
+	var k: float = clampf(1.0 - age / THREAT_FLASH_S, 0.0, 1.0)
+	# 四边渐隐红晕：每边 3 层叠条（越靠外越浓）
+	for i in range(3):
+		var band_w: float = 14.0
+		var off: float = band_w * float(i)
+		var a: float = (0.30 - 0.08 * float(i)) * k
+		var col: Color = Color(0.86, 0.13, 0.11, a)
+		draw_rect(Rect2(off, off, vs.x - 2.0 * off, band_w), col, true)
+		draw_rect(Rect2(off, vs.y - off - band_w, vs.x - 2.0 * off, band_w), col, true)
+		draw_rect(Rect2(off, off + band_w, band_w, vs.y - 2.0 * (off + band_w)), col, true)
+		draw_rect(Rect2(vs.x - off - band_w, off + band_w, band_w, vs.y - 2.0 * (off + band_w)), col, true)
+	# 方位箭头（受击者 → 威胁来源方向；band 与噪声方位同一约定：0 右、2 下、4 左、6 上）
+	var dv := Vector2(cos(float(dir) * PI / 4.0), sin(float(dir) * PI / 4.0))
+	var c := vs * 0.5
+	var col_a: Color = Color(0.98, 0.30, 0.24, 0.90 * k)
+	var tip: Vector2 = c + dv * 146.0
+	var base: Vector2 = c + dv * 108.0
+	var perp := Vector2(-dv.y, dv.x)
+	draw_colored_polygon(PackedVector2Array([tip, base + perp * 17.0, base - perp * 17.0]), col_a)
+	var msg: String = "受击！威胁来自：" + str(DIR_NAMES[dir])
+	_text(Vector2(c.x - 92.0, 30.0), msg, Color(1.0, 0.42, 0.36, 0.95 * k), 16)
 
 
 func _draw_mission(vs: Vector2) -> void:

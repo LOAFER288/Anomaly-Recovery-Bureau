@@ -85,6 +85,10 @@ var pred_mode: String = ""
 var pred_smooth: int = 0
 var pred_hard: int = 0
 var pred_max_diff: float = 0.0
+# S8（ADR-016）：受击威胁提示（threatConfirmed 唯一可触发红晕；1.2s 衰减）
+var threat_count: int = 0
+var threat_flash_t: float = -100.0
+var threat_flash_dir: int = 0
 
 # ---- 节点 ----
 var graybox: ArbGrayboxDraw
@@ -286,6 +290,12 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 		print("[CLIENT] EVENT extracted by=", str(data.get("by", "")), " extractionId=", str(data.get("extractionId", "")))
 	elif t == "notice":
 		print("[CLIENT] NOTICE ", str(data.get("text", "")), " level=", str(data.get("level", "")))
+	elif t == Protocol.MSG_THREAT_CONFIRMED:
+		threat_count += 1
+		threat_flash_t = elapsed
+		threat_flash_dir = clampi(int(data.get("directionBand", 0)), 0, 7)
+		print("[CLIENT] THREAT_CONFIRMED id=", int(data.get("id", -1)), " tick=", int(data.get("tick", -1)),
+			" directionBand=", threat_flash_dir)
 
 
 func _on_state(data: Dictionary) -> void:
@@ -486,6 +496,7 @@ func _build_hud_model() -> Dictionary:
 			"torchOn": torch_on, "carrying": carrying, "weight": weight, "inZone": _in_extraction(my_pos),
 		},
 		"teammates": tm,
+		"threat": {"age": elapsed - threat_flash_t, "dir": threat_flash_dir} if threat_count > 0 else null,
 		"captions": caps,
 		"settled": settled_out,
 		"menu": menu_open,

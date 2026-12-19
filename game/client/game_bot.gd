@@ -10,7 +10,9 @@
 # 依赖：res://game/shared/{protocol,balance}.gd、res://game/client/bot_nav.gd；不引用 server/。
 # 纯函数：否（SceneTree 网络会话）。不读 Time/全局随机；不使用服务端 sim/mapgen 内部数据（寻路只吃 roomStatic）。
 # 用法：godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role=A --nickname=botA \
-#         --report=/abs/path/rep_a.json [--mode=raid|reconnect] [--max-wall=150] [--torch=0]
+#         --report=/abs/path/rep_a.json [--mode=raid|reconnect] [--max-wall=150] [--torch=0] [--enemy-mode=victim|rescuer]
+#   --enemy-mode（S8，ADR-016，仅联机听伥演练）：victim=站桩（--torch=1 开手电）；rescuer=手电关、见队友倒地走向其 30u 内站定。
+#     默认空 = 既有 raid 行为不变。同时记录听伥可见性观测 / 自身 healthBand 轨迹 / threatConfirmed。
 
 extends SceneTree
 
@@ -32,6 +34,21 @@ var report_path: String = ""
 var max_wall: float = 150.0
 var want_torch: bool = false
 var item_kinds: Array = []
+# S8（ADR-016）：听伥联机演练（默认空=不启用，既有行为不变）
+var enemy_mode: String = ""
+var my_health_band: int = 2
+var last_health_band: int = 2
+var health_trace: Array = []
+var downed_count: int = 0
+var revived_count: int = 0
+var threat_events: Array = []
+var teammates_obs: Dictionary = {}      # pid -> {x, y, band, down, tick}
+var enemies_obs: Dictionary = {}        # eid -> {x, y, band, alertBand, tick}
+var enemy_bands_seen: Dictionary = {}
+var enemy_alert_seen: Dictionary = {}   # 仅在 band==2 时读取 alertBand
+var enemy_field_violations: int = 0
+var teammate_down_states: int = 0
+var rescue_move_ticks: int = 0
 
 # ---- 网络 ----
 var peer: MultiplayerPeer
@@ -176,6 +193,8 @@ func _initialize() -> void:
 			max_wall = float(text.substr(11))
 		elif text.begins_with("--torch="):
 			want_torch = text.substr(8) == "1"
+		elif text.begins_with("--enemy-mode="):
+			enemy_mode = text.substr(13)
 		elif text.begins_with("--transport="):
 			transport_mode = text.substr(12)
 	item_kinds = BAL.ITEM_MASS.keys()
@@ -288,6 +307,12 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			raid_state = "settled"
 	elif t == "notice":
 		notice_events.append({"text": str(data.get("text", "")), "tick": int(data.get("tick", -1))})
+	elif t == Protocol.MSG_THREAT_CONFIRMED:
+		# S8（ADR-016）：只应发给受击者本人；记录 id/tick/directionBand
+		threat_events.append({
+			"id": int(data.get("id", -1)), "tick": int(data.get("tick", -1)),
+			"directionBand": int(data.get("directionBand", -1)), "at": snappedf(elapsed, 0.01),
+		})
 	msg_log.append(t)
 
 
@@ -379,6 +404,43 @@ func _on_state(data: Dictionary) -> void:
 		my_carrying = me.get("carrying", [])
 		if int(me.get("identityMark", 0)) > 0:
 			identity_mark = int(me.get("identityMark", 0))
+	# ---- S8（ADR-016）：自身 healthBand 轨迹 / 队友倒地观察 / 听伥可见性观察 ----
+	if not me.is_empty():
+		my_health_band = int(me.get("healthBand", my_health_band))
+		if state_count == 1:
+			last_health_band = my_health_band
+			health_trace.append({"tick": server_tick, "t": snappedf(elapsed, 0.01), "health": my_health_band})
+		elif my_health_band != last_health_band:
+			health_trace.append({"tick": server_tick, "t": snappedf(elapsed, 0.01), "health": my_health_band})
+			if my_health_band <= 0:
+				downed_count += 1
+			elif last_health_band <= 0:
+				revived_count += 1
+			last_health_band = my_health_band
+	for pid2_v in players.keys():
+		var pid2: String = str(pid2_v)
+		if pid2 == session_id:
+			continue
+		var pv: Dictionary = players[pid2]
+		var sil2: String = str(pv.get("silhouetteId", ""))
+		var down2: bool = sil2 == "pose_down" or (pv.has("healthBand") and int(pv.get("healthBand", 2)) <= 0)
+		teammates_obs[pid2] = {"x": float(pv.get("x", 0.0)), "y": float(pv.get("y", 0.0)), "band": int(pv.get("band", 0)), "down": down2, "tick": server_tick}
+		if down2:
+			teammate_down_states += 1
+	var emap: Dictionary = data.get("enemies", {})
+	for eid_v in emap.keys():
+		var eid: String = str(eid_v)
+		var evw: Dictionary = emap[eid]
+		var eb: int = int(evw.get("band", 0))
+		enemies_obs[eid] = {"x": float(evw.get("x", 0.0)), "y": float(evw.get("y", 0.0)), "band": eb, "alertBand": int(evw.get("alertBand", 0)), "tick": server_tick}
+		enemy_bands_seen[eb] = true
+		if evw.has("alertBand"):
+			if eb == 2:
+				enemy_alert_seen[int(evw.get("alertBand", 0))] = true
+			else:
+				enemy_field_violations += 1
+		elif eb == 2:
+			enemy_field_violations += 1
 	# ---- 携带反映确认 ----
 	for iid_v in await_carry.duplicate():
 		var iid: String = str(iid_v)
@@ -591,7 +653,10 @@ func _physics_process(delta: float) -> bool:
 			_connect()
 	if connected and hello_sent:
 		if mode == "raid":
-			_tick_raid(delta)
+			if enemy_mode != "":
+				_tick_enemy(delta)
+			else:
+				_tick_raid(delta)
 		else:
 			_tick_reconnect(delta)
 		_pump_intents()
@@ -607,6 +672,44 @@ func _physics_process(delta: float) -> bool:
 		notes.append("wall_timeout")
 		_finish(3)
 	return false
+
+
+func _tick_enemy(delta: float) -> void:
+	# S8（ADR-016）：听伥联机演练受控行为（仅 --enemy-mode 非空时走此分支）。
+	#   victim：站桩（手电由 --torch 决定），不采集、不撤离；倒地后停手等救，被救起后继续站桩。
+	#   rescuer：手电关；观察到队友倒地（band2 healthBand<=0 或剪影 pose_down）→ 走到其 30u 内站定（满足 64u/3s 救援）；
+	#     队友被救起后原地待命。不闪避、不撤离（演练目的是把攻击/倒地/救援/团灭结算链路跑通）。
+	move_cmd = Vector2.ZERO
+	if not static_ready or session_id == "":
+		return
+	if my_health_band <= 0:
+		path_valid = false
+		return
+	if enemy_mode != "rescuer":
+		return
+	var bpos := Vector2.ZERO
+	var bd: float = INF
+	var found: bool = false
+	for pid_v in teammates_obs.keys():
+		var o: Dictionary = teammates_obs[str(pid_v)]
+		if not bool(o.get("down", false)):
+			continue
+		if server_tick - int(o.get("tick", -99999)) > 45:
+			continue
+		var tp := Vector2(float(o.get("x", 0.0)), float(o.get("y", 0.0)))
+		var d: float = my_pos.distance_to(tp)
+		if d < bd:
+			bd = d
+			bpos = tp
+			found = true
+	if not found:
+		path_valid = false
+		return
+	if bd > 30.0:
+		rescue_move_ticks += 1
+		_goto(bpos, 30.0, delta, false)
+	else:
+		move_cmd = Vector2.ZERO
 
 
 func _tick_raid(delta: float) -> void:
@@ -1077,6 +1180,19 @@ func _write_report(code: int) -> void:
 			"before2": before2, "rejoin2": rejoin2,
 			"token": rc_token,
 		},
+		"enemy": {
+			"mode": enemy_mode,
+			"healthTrace": health_trace,
+			"downedCount": downed_count,
+			"revivedCount": revived_count,
+			"threatEvents": threat_events,
+			"enemyBandsSeen": _int_keys_sorted(enemy_bands_seen),
+			"enemyAlertBandsSeenAtBand2": _int_keys_sorted(enemy_alert_seen),
+			"enemyFieldViolations": enemy_field_violations,
+			"teammateDownStates": teammate_down_states,
+			"rescueMoveTicks": rescue_move_ticks,
+			"threatMsgCount": msg_log.count(Protocol.MSG_THREAT_CONFIRMED),
+		},
 		"notes": notes,
 	}
 	if report_path != "":
@@ -1093,6 +1209,14 @@ func _room_ids() -> Array:
 	var out: Array = []
 	for r_v in room_static.get("rooms", []):
 		out.append(str(r_v.get("id", "")))
+	return out
+
+
+func _int_keys_sorted(d: Dictionary) -> Array:
+	var out: Array = []
+	for k in d.keys():
+		out.append(int(k))
+	out.sort()
 	return out
 
 

@@ -173,3 +173,18 @@
 | S7-2 | 旁路进程级硬超时守卫：`tools/persistence/sidecar_guard.py`（`Popen`+`communicate(timeout)`，超时 `kill` 返回 `guard_timeout after Ts (sidecar killed)`；透传输出/退出码）；服务端 `--sidecar-guard` / `--sidecar-guard-timeout-s`（默认看门狗+2s，0 关闭）；settle/unlock_grant/unlocks 统一外包 | ✅ | `run_sidecar_guard_poc.sh` **13/13 PASS**（G1 守卫 1.5s 先杀：探针 SETTLED `settleError=guard_timeout after 1.5s (sidecar killed)`、墙钟 15525ms、`SETTLE_ERROR` 1 条、无 `SETTLE_TIMEOUT`、账本 0 行；G2 守卫关闭回纯看门狗）；`run_settle_timeout_poc.sh` 17/17（场景 B 改判为守卫 kill 后 `SETTLE_TIMEOUT_DONE 523` ∈ (452, 751)）；ADR-015 |
 | S7-3 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **21 步 750s 全绿**（新增 join_async 10s、sidecar_guard 55s）；10 人彩排 `--mode=standard` **32/32 PASS**（总墙钟 971.3s，323.98/323.89/323.24s 三波）；`ci.yml` 增 join_async / sidecar_guard 两步（runner 未实跑）；ADR-015、README、ROADMAP、engine-ref §17、本表、工作日志同步 |
 | S7-4 | 遗留（S8 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（唯一必须真人的验收项；材料见 `playtest/`）；`--enemy-count=1`（听伥）下多人/满员压测与 bot 躲敌；同时断线/宽限过期风暴压测；`wss` 线上反代部署与 HTTPS 实测；Firefox/Safari/移动端实加载；潮期内部重播听感调平（需真人或可听化代理）；OS 级点关闭按钮/Web 关闭标签文案；GitHub Actions runner 实跑；guard 在低配机延迟标定 |
+
+---
+
+## Sprint8：听伥联机闭环（2026-12-19）
+
+> 依据：S7-4 遗留「`--enemy-count=1`（听伥）下多人压测与 bot 躲敌」为首项；继续按长期授权不等外部真人推进。首跑即暴露听伥 AI 缺陷与协议缺口。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S8-1 | 听伥 AI 修复：`enemy_ai.gd` 加 `pursued_key`，search/patrol 不因同一静态刺激键重复 investigate（修出生点与房间灯重合时逐 tick investigate↔search 振荡/永不出生点）；`raid_sim_poc.gd` 增 2 条回归（无抖振、12s 内离点 >80u） | ✅ | `run_raid_sim_poc.sh` **129/129 PASS**；修复后探针：种子 1/3/9463/9067 均 investigate→search→patrol 离开出生点，80s 位移 1476–2644u |
+| S8-2 | 服务端 `threatConfirmed` 专发：`_threat_sent` 游标消费 `sim.threat_events` → 只向受击者 `_send_to_session({"t":"threatConfirmed","id","tick","directionBand"})` + `[SERVER] THREAT_CONFIRMED`；协议不变（v2） | ✅ | `run_enemy_raid_poc.sh` 33/33（5 条：s_01×3 id 1,2,5 / s_02×2 id 3,4，不广播、不串发） |
+| S8-3 | 客户端受击红晕：`game_client.gd` 收 threatConfirmed → `game_hud.gd::_draw_threat`（四边红色渐隐叠条 + 朝向箭头 + 方位文字，1.2s）；机器人记录 healthTrace/threatEvents/听伥观测/队友倒地并入报告 | ✅ | 同上报告字段断言；HUD 绘制逻辑无像素自动断言（未做窗口实拍） |
+| S8-4 | 听伥联机演练：`--enemy-mode=victim\|rescuer`（默认空=旧行为）+ 服务端 TEST_OVERRIDE `--enemy-at=x,y`；`run_enemy_raid_poc.sh` + `enemy_raid_check.py`（33 条） | ✅ | **33/33 PASS**，墙钟 51.5s（连跑 3 次稳定 51.45–51.50s）；victim 2→1→0→1→0、首击 29.7s、间隔 2.50s、救起 3.33s、teamWiped、账本 2 行 |
+| S8-5 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **22 步 806s 全绿**；`ci.yml` 增 enemy_raid；ADR-016、README、ROADMAP、engine-ref §18、本表、工作日志同步 |
+| S8-6 | 遗留（S9 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（材料见 `playtest/`）；4 人满员 + 听伥（`--enemy-count=1`）联机压测与 bot 闪避/躲敌；真人听伥难度/红晕可读性调平（修复后听伥会离点巡游、逐灯调查）；同时断线/宽限过期风暴；`wss` 线上反代与 HTTPS 实测；Firefox/Safari/移动端；潮期听感调平；CI runner 实跑；guard 低配机延迟标定 |

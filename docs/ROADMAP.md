@@ -95,3 +95,15 @@
   - S7-2 旁路进程级硬超时守卫：`tools/persistence/sidecar_guard.py`（超时 `kill` 子进程并返回 `guard_timeout after Ts (sidecar killed)`；透传输出/退出码），服务端默认开启（阈值=看门狗+2s，`--sidecar-guard-timeout-s=0` 可关）——`run_sidecar_guard_poc.sh` **13/13 PASS**；`run_settle_timeout_poc.sh` 17/17（场景 B 改判为守卫 kill 后 `SETTLE_TIMEOUT_DONE` 介于 PHASE_SETTLED 与 DONE 之间）。
   - S7-3 总回归 `run_all.sh` **21 步 750s 全绿**；10 人彩排 `--mode=standard` **32/32 PASS**（971.3s）保绿；`ci.yml` 增两步；文档同步（ADR-015、README、TASKS、engine-ref §17）。
 - **下一关卡仍不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（材料就绪、待组织）；S8 候选：听伥（`--enemy-count=1`）多人压测与 bot 躲敌行为、同时断线/宽限过期风暴、`wss` 线上反代部署、Firefox/Safari/移动端、潮期听感调平、CI runner 实跑、guard 低配机延迟标定。
+
+---
+
+## 2026-12-19 再更新（Sprint8：听伥联机闭环）
+
+- 按授权继续推进（不等外部真人），把 S7 遗留的「`--enemy-count=1` 听伥多人对局从未联机跑过」补上——首跑即发现真实缺陷。
+- **Sprint8 ✅（ADR-016，无协议版本变更）**：
+  - S8-1 听伥 AI：出生点常与房间荧光灯重合，激活即 investigate→（到达）search→同一灯再 investigate 的**逐 tick 振荡/永不出生点**（约一半种子复现）；以 `pursued_key`（最近已调查/追猎的刺激键）让 search/patrol 不再重复响应同一静态刺激，`raid_sim_poc` **129/129**。
+  - S8-2 服务端首次下发 `threatConfirmed`（协议 §3.4 已定义）：每次命中只向受击者单发，`[SERVER] THREAT_CONFIRMED` 可审计；客户端 HUD 受击红晕 + 方位箭头（1.2s）。
+  - S8-3 机器人 `--enemy-mode=victim|rescuer` + 服务端 `--enemy-at` 测试后门 → `run_enemy_raid_poc.sh` **33/33 PASS**（墙钟 51.5s：两击倒地→3s 救起→无敌→转追救援者→团灭失败结算；5 条 threatConfirmed 专发不串）。
+  - S8-4 `run_all.sh` **22 步 806s 全绿**；`ci.yml` 增一步；ADR-016、TASKS、README、engine-ref §18 同步。
+- **下一关卡仍不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（材料就绪、待组织）；S9 候选：4 人满员+听伥联机压测与 bot 躲敌/闪避、真人听伥难度与红晕调平、同时断线/宽限过期风暴、`wss` 线上反代、Firefox/Safari/移动端、潮期听感调平、CI runner 实跑。

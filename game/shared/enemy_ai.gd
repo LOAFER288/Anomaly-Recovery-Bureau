@@ -52,6 +52,10 @@ var attack_timer: float = 0.0
 var chase_target: String = ""
 var last_stimulus_key: String = ""
 var last_stimulus_kind: String = ""
+# S8-1（ADR-016）：最近一次「已调查/已追猎并放弃」的刺激键。search/patrol 不再因同一刺激键重复进入 investigate
+#   （修复：听伥出生点常与房间荧光灯重合 → investigate 到达即转 search，search 又立刻被同一灯以同键触发回 investigate，
+#   逐 tick 振荡永不出生点；以及 patrol 被同一常亮灯永久钉死）。
+var pursued_key: String = ""
 
 var state_history: Array = []
 var heard_count: int = 0
@@ -201,7 +205,7 @@ func step(p_tick: int, dt: float, ctx: Dictionary) -> Dictionary:
 	# ============ 状态机 ============
 	match state:
 		STATE_PATROL:
-			if has_best:
+			if has_best and best_key != pursued_key:
 				if best_player:
 					_enter_chase(best_sid, best_pos)
 				else:
@@ -251,7 +255,8 @@ func step(p_tick: int, dt: float, ctx: Dictionary) -> Dictionary:
 						attack_count += 1
 						attack_timer = BAL.ENEMY_ATTACK_INTERVAL_S
 		STATE_SEARCH:
-			if has_best:
+			# 只对「不同于刚调查过的」刺激重新反应（同键=常亮房间灯/刚追丢的同一噪声，不重复触发）
+			if has_best and best_key != pursued_key:
 				if best_player:
 					_enter_chase(best_sid, best_pos)
 				else:
@@ -298,6 +303,7 @@ func _enter_patrol() -> void:
 func _enter_investigate(pos: Vector2, kind: String, key: String) -> void:
 	state = STATE_INVESTIGATE
 	chase_target = ""
+	pursued_key = key
 	goal_x = pos.x
 	goal_y = pos.y
 	anchor_x = pos.x
@@ -310,6 +316,7 @@ func _enter_investigate(pos: Vector2, kind: String, key: String) -> void:
 func _enter_chase(sid: String, pos: Vector2) -> void:
 	state = STATE_CHASE
 	chase_target = sid
+	pursued_key = "player:%s" % sid
 	goal_x = pos.x
 	goal_y = pos.y
 	lost_timer = 0.0

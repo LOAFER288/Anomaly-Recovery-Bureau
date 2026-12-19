@@ -40,6 +40,13 @@ var battery_init_opt: float = -1.0
 var db_path: String = ""
 var settle_script_path: String = ""
 var enemy_count_opt: int = -1
+# S8-1（ADR-016）：TEST_OVERRIDE——首只听伥在 sim 初始化后传送到指定世界坐标 "x,y"（仅联机测试定位用）。
+var enemy_at_opt: String = ""
+var _enemy_at: Vector2 = Vector2.ZERO
+var _enemy_at_applied: bool = false
+# S8-2（ADR-016）：threatConfirmed 下发游标（sim.threat_events 按序消费，每个事件只向受击者单发一次）。
+var _threat_sent: int = 0
+var _threat_msg_id: int = 0
 # S7-2：旁路进程级硬超时守卫（tools/persistence/sidecar_guard.py 包在 settle.py 外侧，超时 kill 子进程）。
 var sidecar_guard_path: String = ""
 var sidecar_guard_timeout_opt: float = -1.0
@@ -122,6 +129,8 @@ func _initialize() -> void:
 			transport_mode = text.substr(12)
 		elif text.begins_with("--enemy-count="):
 			enemy_count_opt = int(text.substr(14))
+		elif text.begins_with("--enemy-at="):
+			enemy_at_opt = text.substr(11)
 		elif text.begins_with("--session-start="):
 			session_start_opt = int(text.substr(16))
 		elif text.begins_with("--sidecar-guard="):
@@ -154,6 +163,29 @@ func _initialize() -> void:
 	if enemy_count_opt >= 0:
 		opts["enemy_count"] = enemy_count_opt
 	sim = Sim.new(seed_v, opts)
+	if enemy_at_opt != "" and not sim.enemies.is_empty():
+		# S8-1 TEST_OVERRIDE：把首只听伥摆到指定坐标（与 raid_sim_poc._place_enemy 同口径：落地即 patrol、巡逻计时满）
+		var parts: PackedStringArray = enemy_at_opt.split(",")
+		if parts.size() == 2:
+			_enemy_at = Vector2(float(parts[0]), float(parts[1]))
+			var ea = sim.enemies[0]
+			ea.x = _enemy_at.x
+			ea.y = _enemy_at.y
+			ea.home_x = _enemy_at.x
+			ea.home_y = _enemy_at.y
+			ea.anchor_x = _enemy_at.x
+			ea.anchor_y = _enemy_at.y
+			ea.goal_x = _enemy_at.x
+			ea.goal_y = _enemy_at.y
+			ea.state = "patrol"
+			ea.chase_target = ""
+			ea.patrol_timer = BAL.ENEMY_PATROL_ROOM_INTERVAL_S
+			ea.state_timer = 0.0
+			ea.state_history.clear()
+			sim.enemy_prev_positions[ea.id] = _enemy_at
+			sim.enemy_step_timer[ea.id] = 0.0
+			sim.world["enemies"][ea.id] = {"id": ea.id, "x": _enemy_at.x, "y": _enemy_at.y, "alertBand": 0}
+			_enemy_at_applied = true
 	sil = SilCore.new()
 	_rng_net = Rng.new(seed_v * 7919 + 17)
 
@@ -194,6 +226,8 @@ func _initialize() -> void:
 		print("[SERVER] TEST_OVERRIDE force_blackout room=r", force_blackout_room)
 	if enemy_count_opt >= 0:
 		print("[SERVER] TEST_OVERRIDE enemy_count=", enemy_count_opt, " (default ", BAL.ENEMY_COUNT, ")")
+	if _enemy_at_applied:
+		print("[SERVER] TEST_OVERRIDE enemy_at=(%.1f,%.1f) enemyId=%s" % [_enemy_at.x, _enemy_at.y, str(sim.enemies[0].id)])
 	if _settle_timeout_s != BAL.SETTLE_TIMEOUT_S:
 		print("[SERVER] TEST_OVERRIDE settle_timeout_s=", _settle_timeout_s)
 	if sidecar_guard_timeout_opt >= 0.0:
@@ -509,6 +543,18 @@ func _physics_process(delta: float) -> bool:
 	# 3) 模拟推进
 	sil.begin_tick(tick)
 	sim.step(tick, inputs, FIXED_DT)
+
+	# 3.5) S8-2（ADR-016）：受击威胁提示——sim.threat_events 每条新事件只向受击者单发一次
+	#   {"t":"threatConfirmed","id":N,"tick":T,"directionBand":D}（协议 §3.4：唯一可触发危险红晕的事件；他人不收）
+	while _threat_sent < sim.threat_events.size():
+		var tev: Dictionary = sim.threat_events[_threat_sent]
+		_threat_sent += 1
+		_threat_msg_id += 1
+		var tsid: String = str(tev.get("sessionId", ""))
+		var tdb: int = int(tev.get("directionBand", 0))
+		var ttick: int = int(tev.get("tick", tick))
+		print("[SERVER] THREAT_CONFIRMED session=", tsid, " id=", _threat_msg_id, " tick=", ttick, " directionBand=", tdb)
+		_send_to_session(tsid, {"t": Protocol.MSG_THREAT_CONFIRMED, "id": _threat_msg_id, "tick": ttick, "directionBand": tdb})
 
 	# 4) 姿态权威同步（sim healthBand → silhouette 姿态；倒地清理手势）
 	for sid_v in session_order:

@@ -74,12 +74,12 @@ godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role
 | 关窗（窗口关闭按钮） | 行动中同样被拦为退出确认浮层；已结算或未入局时直接退出 |
 | `Enter` / `Esc` | 结算面板出现后退出客户端 |
 
-HUD（最小）：相位/任务/倒计时、撤离引导条（未开窗时红字警示「现在退出/关窗＝放弃本局，不结算」、开窗后提示进撤离区、登载中）、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、倒地救援提示、结算面板（落账失败/超时时显示「本局未写入账本」警示）。无小地图。
+HUD（最小）：相位/任务/倒计时、撤离引导条（未开窗时红字警示「现在退出/关窗＝放弃本局，不结算」、开窗后提示进撤离区、登载中）、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、受击红晕（唯一由 `threatConfirmed` 触发：四边红晕 + 朝向箭头 + 受击方位，1.2s 衰减）、倒地救援提示、结算面板（落账失败/超时时显示「本局未写入账本」警示）。无小地图。
 
 ## 测试与证据
 
 ```bash
-# 总回归（21 步，≈13 分钟；不含需显示环境的窗口类）
+# 总回归（22 步，≈14 分钟；不含需显示环境的窗口类）
 bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws+fullroom 三个慢项
 # 10 人排期自动玩家彩排（≈16 分钟；非真人验收样本，见 playtest/README.md §8）
 bash tests/integration/run_tenplayer_rehearsal.sh --mode=standard --out=<空目录>
@@ -95,8 +95,8 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→**join_async**→settle_async→settle_timeout→**sidecar_guard**→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 21 步 750s 全绿（Sprint7） |
-| `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI/任务/结算数值 | 127 断言 |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→**enemy_raid**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 22 步 806s 全绿（Sprint8） |
+| `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI（含听伥静态灯不钉死/不抖振）/任务/结算数值 | 129 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
 | `run_silhouette_poc.sh` | 剪影姿态/手势/徽记 + `[WINDOW]` 滑窗 13 条 | 双客户端 |
@@ -111,9 +111,10 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_settle_contention_poc.sh`（S6-2） | 多进程共用一本账：3 轮 × 26 并发 `settle.py` + 已落账键并发幂等重放 + 12 路并发 `unlock_grant` | 8 断言 |
 | `run_join_async_poc.sh`（S7-1） | 入房读档异步化（慢解锁代理）：读档期间 tick 与他人的入房照常推进、读档完 welcome `batteryInit=150`、读档中掉线取消不分配 session | 15 断言 |
 | `run_sidecar_guard_poc.sh`（S7-2） | 旁路进程级硬超时守卫：守门先于看门狗 kill 挂起进程走普通失败降级（无孤儿/无 SETTLE_TIMEOUT）；`--sidecar-guard-timeout-s=0` 回纯看门狗 | 13 断言 |
+| `run_enemy_raid_poc.sh`（S8） | 1 服务端 + 听伥 1 只（`--enemy-count=1`，TEST_OVERRIDE 摆位）+ 2 机器人（victim 站桩开手电 / rescuer 走近救援）：受击 `threatConfirmed` 专发不广播、倒地→3s 救起→无敌、转追救援者、团灭失败结算与账本 | 33 断言（墙钟 ≈52s） |
 | `run_tenplayer_rehearsal.sh`（S6-3） | 10 个自动玩家按 `seed_book.json` 3 波（10/10/6 人）实跑 15 场共用一本账：排期/种子差异/逐场落账/跨局解锁 150 | 32 断言（≈16 分钟，不入 CI） |
 
-> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI，10 人彩排（≈16 分钟整局）也不入 CI。
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、enemy_raid、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI，10 人彩排（≈16 分钟整局）也不入 CI。
 
 ## 技术栈（D1=B：Godot 4.8 原生）
 
@@ -143,6 +144,7 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 - 灰盒简化：无门/无 toggleLight/无普通物资/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议（Δ1–Δ22 见 spec §10.2）。
 - 本地预测已接入（S3-1），但真人键鼠手感未验证（作者短局只测到拾取/手势/喊话/丢弃，未到撤离与结算）。
 - `settle.py` 已移出 tick（S4-2，WorkerThreadPool 异步 + `_sidecar_mutex` 串行写库）；有 10s 看门狗与降级结算（S5-1，`--settle-timeout-s`）与 4 人满员/长局压测（S5-3）。tick 路径已无同步子进程调用：入房读 `profile_unlocks` 自 S7-1 起异步（`JOIN_DEFER`→工作线程→`JOIN_RESUME`；读档中掉线 `JOIN_CANCELLED`）；旁路调用自 S7-2 起默认外包进程级守卫 `sidecar_guard.py`（阈值=看门狗+2s，超时 kill 子进程并返回 `guard_timeout after Ts (sidecar killed)`，可用 `--sidecar-guard-timeout-s=0` 关闭）——守卫只 kill 直接子进程、不杀孙进程，若守卫自身卡死仍由看门狗降级兜底。多人多进程共用一本 sqlite 在 Windows WAL 下偶发 `readonly/locked`：已加 busy_timeout + 12 次瞬时错误退避重试（S6-2，`run_settle_contention_poc.sh` 8/8、10 人彩排 0 次 `SETTLE_ERROR`）——属应用层缓解，重试耗尽仍会降级。异步入房使 `sessionId`/徽记按读档完成顺序分配（非 hello 到达顺序），同刻进房的昵称↔序号不固定；守卫给每次 sidecar 调用增加一层 python 进程开销（入房/结算单次墙钟约 0.6–0.9s，均在主线程之外，低配机未标定）。
+- **听伥联机路径（默认 `--enemy-count=1`）自 S8 起才真正跑通**：此前所有联机测试都带 `--enemy-count=0`。首跑暴露并修复：听伥出生点常与房间灯重合 → 激活后逐 tick investigate↔search 振荡、永不出生点（约一半种子；修复后不再对同一静态刺激重复 investigate，sim 129/129）；服务端首次下发 `threatConfirmed`（仅受击者，HUD 红晕）；`run_enemy_raid_poc.sh` 33/33（2 人脚本化 bot：两击倒地→救起→无敌→转追→团灭）。**未验证**：4 人满员 + 听伥联机、真人躲敌手感与红晕可读性、修复后听伥「逐灯调查」的难度/节奏（需真人调平）、红晕像素级自动断言；`--enemy-at` 仅测试后门。
 - 回声潮已覆盖异常内部噪声二次放大（S4-1：`emit_filter`）；潮期内部重播增多后的听感/强度平衡未做真人试玩调平。
 - 导出模板已安装；Windows exe 与 Web 构建均已实测可加载并联机（`run_export_runtime_smoke.sh` 12/12，Chrome headless + 软件 WebGL）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。

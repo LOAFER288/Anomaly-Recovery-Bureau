@@ -278,3 +278,25 @@
   - guard 只 kill 直接子进程，不杀孙进程（当前 `settle.py` 与测试夹具都不 fork）；`OS.execute` 仍无超时——若 guard 自身卡死，退化为看门狗降级 + 孤儿回收（旧路径），进程退出时由引擎清理线程。
   - `_pending_hellos` 与空昵称同步入房共用 `MAX_CLIENTS` 上限时存在窄窗口：同步空昵称入房不占 pending 坑（仅 `_alloc_session_id` 计数），极端并发下 pending 完成时可能 `JOIN_REJECT full`（不崩溃、不发 welcome）；正常客户端都有昵称，未做专项压测。
   - CI 新增 join_async / sidecar_guard 两步（GitHub runner 仍未实跑）。
+
+### ADR-016：听伥联机闭环——静态光源不再钉死 AI + threatConfirmed 专发 + 受击红晕 + 机器人受控演练
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint8）
+- **问题**：
+  1. 灰盒规范默认 `--enemy-count=1`，但此前所有联机测试（e2e/fullroom/彩排）都传 `--enemy-count=0`，听伥只在纯 sim 单测里被「摆到指定位置」验证——真实联机对局路径（服务端 + 网络 + 客户端可见性）从未跑过听伥。
+  2. 首次把听伥放进 30Hz 服务端跑就暴露 AI 缺陷：听伥出生点常与房间荧光灯重合（真实灯是 0.30 分刺激）。激活后 idle→patrol 同一 tick 见灯 → investigate（目标=自身位置，到达 0u）→ 下一 tick 转 search；`_enter_search` 清空 `last_stimulus_key`，search 立刻以同一灯键再次 investigate → **逐 tick investigate↔search 振荡、永不出生点**（探针 52 个种子里 26 个复现；`state_history` 每 tick +1 条，`alertBand` 在 1/1 间不闪但永不移动、永不 patrol）。
+  3. 协议 §3.4 已定义 `threatConfirmed`（「唯一可触发危险红晕的事件」），服务端从未下发、客户端 HUD 也无红晕；`sim.threat_events` 只吃不消。
+  4. `game_bot.gd` 不观察敌人 / 自身 healthBand / 队友倒地，无法驱动听伥联机场景。
+- **决策**：
+  - **S8-1 听伥 AI 不再对同一静态刺激重复 investigate**（`game/shared/enemy_ai.gd`）：新增 `pursued_key`，在 `_enter_investigate(key)` / `_enter_chase(sid)` 时记忆；`STATE_SEARCH` 与 `STATE_PATROL` 仅在 `best_key != pursued_key` 时重新 investigate/chase。效果：到达刺激点 → search 8s 绕点游走 → patrol 沿邻接图去邻房；同一盏常亮房间灯不再重复触发（新灯/新噪声/新玩家仍立即反应）。评分表、速度、攻击、诱饵优先级、状态迁移条件均不改；`pursued_key="player:<sid>"` 与感知键（`seen:`/`contact:`/`noise:`/`light:`）不同名，追丢后重新看见/听见照旧反应。
+  - **S8-2 服务端下发 threatConfirmed**（`game/server/raid_room_server.gd`）：`sim.step` 后按游标 `_threat_sent` 消费 `sim.threat_events` 新增项 → `_send_to_session(受击者, {"t":"threatConfirmed","id":N,"tick":T,"directionBand":D})`（`id` 服务端全局递增），并打 `[SERVER] THREAT_CONFIRMED session=…`；**只发受击者本人、不广播**；禁用声音事件触发。协议消息/字段不变（仍 v2，无版本号变更）。
+  - **S8-3 客户端 HUD 受击红晕**（`game_client.gd` + `game_hud.gd`）：收 `threatConfirmed` 记 `threat_flash_t/dir` → model.threat={age,dir} → HUD `_draw_threat`：四边 3 层红色渐隐叠条 + 屏幕中心朝向箭头 + 顶部「受击！威胁来自：<方位>」，1.2s 线性衰减；仅 threatConfirmed 驱动。
+  - **S8-4 机器人受控演练模式 + 联机闭环测试**：`game_bot.gd` 增 `--enemy-mode=victim|rescuer`（默认空=旧行为不变）：victim 站桩（`--torch=1` 开手电、不救人），rescuer 手电关、见队友倒地（band2 healthBand≤0 或剪影 pose_down）走到其 30u 内站定；两者均记录 healthTrace/threatEvents/听伥可见性观测/队友倒地状态并入报告。服务端增 TEST_OVERRIDE `--enemy-at=x,y`（首只听伥落地坐标，与 `raid_sim_poc._place_enemy` 同口径；日志 `TEST_OVERRIDE enemy_at=(…)`）。`run_enemy_raid_poc.sh` + `enemy_raid_check.py`（种子 20261220；听伥摆在 A 出生点西 80u）：激活→chase 首击（29.7s）→2.5s 后再击倒地→B 走近 3s 救起（轨迹 2→1→0→1→0）→听伥近身接触（≤48u 不看光）转追 B→B 倒地→A 再倒→teamWiped 失败结算。
+- **证据**：
+  - `raid_sim_poc.gd` **129/129 PASS**（新增 2 条：前 8 tick 无 investigate/search 抖振；12s 内 search→patrol 离开出生点位移>80u）。
+  - `run_enemy_raid_poc.sh` **33/33 PASS**，墙钟 51.5s（连跑 3 次 33/33，51.50/51.49/51.45s）：threatConfirmed 5 条——s_01×3（id 1,2,5）、s_02×2（id 3,4），两组 id 不相交且并集=服务端全部行；victim 首击 29.7s、命中间隔 2.50s、倒地→救起 3.33s；双方各收到 impact/rescue 噪声；听伥在 band=2 的 alertBand ∈{1,2}、band<2 无 alertBand 字段（violations=0）；两人失败结算 total=0/lost_cargo/x_<sid>_0_fail、账本 2 行。
+  - `run_all.sh` **22 步 806s 全绿**（新增 enemy_raid 53s）；`ci.yml` 增一步（runner 未实跑）。
+- **未验证 / 风险**：
+  - 真人听伥对局手感未验证：修复后听伥从「约一半地图钉死出生点不动」变为会离点巡游、会逐盏调查可见真实灯（alertBand 更多时间=1），实际难度与压迫感须真人试玩确认；红晕仅逻辑+绘制实现，无像素级自动断言（窗口冒烟未覆盖听伥）。
+  - `--enemy-at` 为测试后门（日志打 TEST_OVERRIDE），正式对局不使用；演练 bot 为脚本化行为（不闪避），未覆盖 4 人满员+听伥、真人躲敌、听伥被回声罐/镜苔诱饵拉走的联机表现（纯 sim 已测）。
+  - 听伥脚步噪声同 tick 与 `threatConfirmed` 的客户端音画对位未在窗口类实测。

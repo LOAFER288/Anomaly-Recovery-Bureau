@@ -124,6 +124,10 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_join_async_poc.sh
+      - name: 回归：听伥联机闭环（S8，enemy-count=1：受击 threatConfirmed 专发 + 倒地救援无敌 + 团灭结算，33 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_enemy_raid_poc.sh
       - name: 回归：WebSocket 传输通道（S3-3 / D2'，server --transport=ws + bot 完整结算局）
         run: |
           set -e

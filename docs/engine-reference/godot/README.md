@@ -465,3 +465,12 @@ SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
 - **K35 Python 侧硬超时守卫模式**：`subprocess.Popen([sys.executable, *child], stdout=PIPE, stderr=PIPE)` + `communicate(timeout=T)`；`TimeoutExpired` 后 `proc.kill()`（Windows=TerminateProcess）返回 JSON `guard_timeout after Ts (sidecar killed)` 并 exit 0；正常/业务失败把 child stdout+stderr 原样写给上层。注意服务端 `OS.execute(..., read_stderr=true)` 把两流合并，守卫若把 child stderr 写到自己的 stderr 会与 stdout JSON 混在一起导致 `_exec_sidecar_raw` 解析失败 → 必须由守卫合并后只写 stdout。实测：挂起 30s / 守卫 1.5s → 探针 SETTLED 墙钟 15525ms（无守卫走 10s 看门狗 ≈23–24s）；`(sidecar killed)` 等括号字面量在 bash `grep -E` 中按 ERE 处理，grep -q(BRE) 里 `0?` 不作量词（用 `grep -Eq`）。
 - **K36 guard 默认开启对 S5-1 场景 B 的影响**：守卫阈值=看门狗+2s（`--settle-timeout-s=1` → 3s），挂起 12s 的孤儿在 tick 521–523 被 kill 并 `SETTLE_TIMEOUT_DONE`（原自然结束 ≈782，DONE 后不轮询故旧断言为「无 SETTLE_TIMEOUT_DONE」）；`DONE tick=751` 不变。`--sidecar-guard-timeout-s=0` 可回旧行为。
 - **实测**：`run_all.sh` **21 步 750s 全绿**（新增 join_async 10s、sidecar_guard 55s；其余见 §16）；`run_tenplayer_rehearsal.sh --mode=standard` **32/32 PASS**（971.3s，三波 323.98/323.89/323.24s）。
+
+## §18 Sprint8 实测记录（2026-12-19）
+
+- **K37 用「纯 sim 探针」先定位状态机缺陷**：临时 `-s` 探针（`Sim.new(seed, {"enemy_count":1})` + 两玩家站桩输入，逐 tick 打印 enemy.state/goal/距离）发现听伥激活首 tick 后 `state` 每 tick 在 `investigate`/`search` 间切换（`goal=自身坐标 dgoal=0`、`state_history` 单调增长）。根因：investigate 到达（≤48u）转 search 时清空了刺激键记忆，下一 tick search 又把同一盏房间灯（键 `light:light_r2`）当新刺激转回 investigate。修复后探针显示 `investigate→search`（8s，goal 点变化、坐标在动）→`patrol`，随后逐灯/逐噪声正常迁移；`raid_sim_poc` 旧断言（镜苔假光源诱敌 `last_stimulus_kind=="fake_light"`）不受影响。
+- **K38 纯 sim 时序可预演联机测试**：先用探针模拟「victim 站桩开手电 / rescuer 直走 30–40u 站定」在目标种子上跑通（听伥放置偏移 −80u），得到确定时间线（首击 active 20.4s、二击 22.9s、救起 26.2s、teamWiped 30.4s），再照此写联机脚本——实际联机结果与 sim 时间线逐事件一致（首击、间隔 2.50s、救起 Δ3.33s、团灭），墙钟 51.5s。
+- **K39 机器人 elapsed 与服务器墙钟偏差**：bot 的 `elapsed` 自其进程启动起算（服务端 READY 后 0.5–1.5s），因此听伥首击在 bot 报告里是 `t≈29.7s`（服务器墙钟 ≈30.4s = prepare 10 + 激活 20 + 追击）；断言区间要留出这个启动偏移（25–36s）。
+- **K40 `threatConfirmed` 逐受击者专发在测试里要按会话断言**：本场景救援者贴近倒地队友时会被听伥 `contact`（≤48u 不看光，基础分 1.00）转追并受击，故**两个 bot 都会各自收到 threatConfirmed**；正确断言是「每份报告的 id 序列 == 服务端发给该会话的行；两组 id 不相交且并集 == 全部行」，而不是「另一人一条都收不到」。
+- **K41 GDScript 4 细节**：`Array.count(value)` 可用于统计消息类型（如 `msg_log.count("threatConfirmed")`）；`snappedf(x, 0.01)` 用于报告取整；`hud` 的 `_draw` 之前用 `draw_colored_polygon(PackedVector2Array([...]))` 画方向三角、`draw_rect(..., filled=true)` 叠边实现渐隐红晕（Node2D/Control `_draw` 里均可用）。
+- **实测**：`run_raid_sim_poc` 129/129；`run_enemy_raid_poc.sh` **33/33 PASS**（墙钟 51.5s，连跑 3 次稳定）；`run_all.sh` **22 步 806s 全绿**（新增 enemy_raid 53s）。

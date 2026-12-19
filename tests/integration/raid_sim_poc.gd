@@ -44,6 +44,7 @@ func _initialize() -> void:
 	_test_float_stone_resonance()
 	_test_mirror_moss()
 	_test_moss_enemy()
+	_test_enemy_no_light_pin()
 	_test_echo_canister_replay()
 	_test_hush_doll()
 	_test_blackout()
@@ -834,6 +835,34 @@ func _test_moss_enemy() -> void:
 	_expect(goal_ok and agent.last_stimulus_kind == "fake_light",
 		"听伥调查目标=假光源 fakeAnchor（goal 距 %.2f, kind=%s）" % [Vector2(agent.goal_x, agent.goal_y).distance_to(anchor), agent.last_stimulus_kind])
 	_expect(agent.alert_band() == 1 and int(sim.world["enemies"][agent.id]["alertBand"]) == 1, "investigate 时 alertBand=1 且写入 world.enemies")
+
+
+func _test_enemy_no_light_pin() -> void:
+	# S8-1（ADR-016）：听伥出生点常与房间荧光灯重合（真实灯 0.30 刺激）。修复前：激活即 investigate（目标=自身位置，
+	#   到达 0u）→ search（清空刺激记忆）→ 同一灯立刻再触发 investigate → 逐 tick 振荡、永不出生点。
+	#   修复后：到达即 search 并记住 pursued_key，同一静态刺激不再重复触发；search 8s → patrol 离开。
+	var sim = Sim.new(1, {"enemy_count": 1})
+	sim.add_player("s_01")
+	var t: int = _activate(sim, BAL.PREPARE_S + BAL.ENEMY_ACTIVATION_DELAY_S + 0.01)
+	var agent = sim.enemies[0]
+	var p0 := Vector2(agent.x, agent.y)
+	var first: Array = []
+	for i in range(8):
+		sim.step(t, {}, DT)
+		t += 1
+		first.append(str(agent.state))
+	var toggles: int = 0
+	for i in range(1, first.size()):
+		if first[i] != first[i - 1]:
+			toggles += 1
+	for i in range(352):
+		sim.step(t, {}, DT)
+		t += 1
+	var moved: float = Vector2(agent.x, agent.y).distance_to(p0)
+	var hist: Array = agent.state_history
+	_expect(toggles <= 2, "听伥对静态房间灯不再逐 tick 抖振（前 8 tick 切换 %d 次：%s）" % [toggles, ",".join(PackedStringArray(first))])
+	_expect(hist.size() <= 8 and moved > 80.0,
+		"听伥调查/搜索完出生点的灯后转 patrol 离开（历史 %d 条=%s，12s 位移 %.0f）" % [hist.size(), _state_list(hist), moved])
 
 
 func _state_list(hist: Array) -> String:
