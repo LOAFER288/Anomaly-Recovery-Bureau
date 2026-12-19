@@ -12,6 +12,9 @@ build/
 out/
 *.log
 
+# Godot 4 本地编辑器缓存（由 --editor --quit 生成，不入库）
+.godot/
+
 # Editor / OS
 .vscode/
 .idea/
