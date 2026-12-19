@@ -60,5 +60,22 @@
 | Q3 | "L2 才写入身份 / 位置重裁剪"的服务端实现成本 | engineering-lead | 阶段③ |
 | Q4 | **D2' 分发形态**：ENet 走 UDP，Web 导出无法连接；若需 Web 须加 `WebSocketMultiplayerPeer` 专项 PoC | 产品负责人 | 公开试玩前（MVP PC 原生不受影响） |
 | Q5 | **K1–K10 Godot 4.8 知识缺口**：双同步器+spawner 行为、可见性时序、30Hz 对齐、gdUnit4 兼容性、Web 通道吞吐等 | engineering-lead | 阶段③逐项 PoC（见 `protocol.md` §7） |
-| Q6 | 光照性能与剪影六手势可辨识度（本机无 Godot/显示环境，未实测） | art-director（可视环境） | 阶段③ PoC |
+| Q6 | ~~光照性能与剪影可辨识度~~ 光照 PoC 已完成（窗口渲染 12/0 PASS，CPU wall-clock ~0.5ms 非 GPU 成本）；**仍缺 GPU 分项计时 / 4 光源压力 / 剪影六手势真实截图可辨度（待与光照整合）** | art-director | 阶段④前 |
 | Q7 | 音效字幕文案（与音频侧协作） | audio-director | 阶段⑤ |
+
+---
+
+## Sprint1 收尾（2026-12-19）
+
+- 11 项任务 S1-0 ~ S1-11 全部完成，均有可复跑实测证据（`tests/integration/run_*_poc.sh`、`tests/lighting_poc/run_lighting_poc.sh`）。
+- 提交链：2936725 → 3419b5b → 408061c → e43fe75 → cc268ab → 5bca155 → 71a3672 → 60fc92f → 56cb2a1（已推送 origin/master）。
+- **已知未验证/待办（Sprint2 候选）**：
+  1. 正式化：把 6 个 PoC（raid_server/net_client/prediction/anomaly/intents/silhouette）整合成单一正式 `RaidRoom` 服务端与客户端入口；状态 payload 从 JSON 换紧凑二进制差量；unreliable_ordered 策略与丢包重发窗口。
+  2. 重连宽限期 + 令牌 + 重连全量快照（S1-7 重连部分）。
+  3. 地图模块化生成（6–10 房间随机拼接）、任务/撤离点/窗口、结算 UI。
+  4. 其余 MVP 异常：镜苔、浮石（共生机件/忆液留后）；异常线索网络复制（anomalyCue）。
+  5. 敌意实体 AI（感知噪声/光、可诱导）。
+  6. gdUnit4 addon 离线 vendor 并跑通 tests/unit 三个单测；CI 跑通。
+  7. 设计侧复核 ADR-002 占位与剪影/手势手感常量；真实玩家灰盒试玩（阶段④ Go/No-Go）。
+  8. GPU 性能分项、4 光源压力、剪影六手势截图可辨度；audio 线接入。
+  9. 公开试玩前必须拍板 D2'（PC 原生 only vs Web 通道）与其余 D5–D9。
