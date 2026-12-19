@@ -48,7 +48,7 @@ RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`�
 |---|---|---|---|---|---|
 | 输入 Input | C → S | 30Hz（每 tick 至多一条） | `@rpc("any_peer","call_remote","unreliable_ordered")` | 移动轴、朝向、动作 flags、seq/tick | 有序不可靠；客户端保留重发窗口 |
 | 意图 Intent | C → S → 回执 | 事件驱动 | `@rpc("any_peer","call_remote","reliable")` | 回收/撤离/交易/开关灯/手势，带 requestId | 可靠；服务端回执 ack |
-| 状态 State | S → C | 30Hz | `MultiplayerSynchronizer` L1Sync / L2Sync（逐 peer 可见性） | 裁剪后的实体属性增量 + tick | 引擎管理；只发可见字段 |
+| 状态 State | S → C | 30Hz | `SceneMultiplayer.send_bytes` 逐客户端 payload（ADR-001；见 §3.3） | band 裁剪后的实体字段 + tick | `unreliable_ordered`；band=0 不发任何字节 |
 | 事件 Event | S → C | 事件驱动 | `@rpc("authority","call_remote", ...)` + `rpc_id(peer,...)` | 声音、线索、灯变化、band 变化、结算摘要 | 关键事件 reliable；高频脚步 unreliable_ordered |
 | 控制 Control | 双向 | 低频 | 握手 RPC / `SceneMultiplayer` 认证钩子 / ping | 版本、心跳、RTT、重连令牌 | 可靠 |
 
@@ -121,14 +121,20 @@ SilhouetteStub = {
 }
 ```
 
-可见性裁剪的协议实现（对应 `overview.md` §3.4）：
+可见性裁剪的协议实现（对应 `overview.md` §3.4，**ADR-001：逐客户端 payload**）：
 
-- `band=0`（全黑/墙后）：**实体完全不进该客户端状态流**——L1Sync/L2Sync 对该 peer 均不可见，节点不在客户端生成，无任何字段包。这是"不下发"，不是"下发后隐藏"。【设计意图：4.8 stable 下 `MultiplayerSpawner` 行为待 PoC】
-- `band=1`：只下发 `SilhouetteStub` 七个字段；不含异常类型/规则、AI 警觉、物品属性、血量。
-- `band=2`：下发 stub + `L2Sync` 的完整可观察字段；仍不含异常真实规则。
-- `band` 由服务端在每个 tick 末尾计算，与同 tick 状态一起生效；客户端**不得自行推导**，shader 只做连续光照衰减与视觉边界。
-- 载体：每个实体两个 `MultiplayerSynchronizer`（`public_visibility=false`）：`L1Sync` 复制 `id, stub_x, stub_y, silhouetteId, facingBand, identityMark, band`（band≥1 可见）；`L2Sync` 复制 `x, y, surface, cue, healthBand, flashlightOn, alertBand, carrying`（band==2 可见）。服务端在 tick 末尾 `set_visibility_for(peer, bool)` + `update_visibility(peer)`；`visibility_update_mode = VISIBILITY_PROCESS_NONE`。【设计意图：同步时序待 PoC】
-- 回退载体（若双同步器 PoC 失败）：服务端按 peer 组装 payload，用 `rpc_id()` / `SceneMultiplayer.send_bytes()` 定向发送 L1/L2 快照；L0 不发任何包。字段契约与 band 语义不变。
+- **承载机制已由 ADR-001 定案**：状态与 stub 不再走 `MultiplayerSynchronizer`，而是服务端在每 tick 末尾按 peer 组装 payload，用 `SceneMultiplayer.send_bytes(bytes, peer_id, mode, channel)` 定向下发。本文 §2 表中"State → MultiplayerSynchronizer"的旧描述作废，以本节为准。
+- `band=0`（全黑/墙后）：**服务端不发送任何字节**——payload 中不含该实体 id 或任何字段，客户端无从得知其存在。这是"不下发"，不是"下发后隐藏"。
+- `band=1`：只发 stub 七字段 `id, x, y, silhouetteId, facingBand, identityMark, band` + 信封 `t, tick`（共 9 键）；`x, y` 为粗位。**不含** `surface, cue, healthBand, flashlightOn, alertBand, carrying`，也不含异常类型/规则、AI 警觉、物品属性、精确血量。
+- `band=2`：stub + 完整可观察字段 `surface, cue, healthBand, flashlightOn, alertBand, carrying`；`x, y` 为精确坐标；仍不含异常真实规则。
+- `band` 由服务端每 tick 末尾、广播之前用 `ArbVisibility.compute_band()` 计算，与同 tick 状态同包生效；客户端**不得自行推导**，shader 只做连续光照衰减与视觉边界。
+- **重连/首包**：新 peer 或重连 peer 先收 `roomStatic`，再收当前 band 的**全量** payload（不是增量）；客户端清空插值/输入缓冲后按新 tick 同步。
+- **正式编码**：PoC 用 JSON 仅作语义验证；正式实现改为紧凑二进制 + 差量，L1/L2 字段白名单与本文一致。
+- **实测记录（Godot 4.8 stable，2026-12-19，详见 `docs/engine-reference/godot/README.md` §4）**：
+  - 双 `MultiplayerSynchronizer` + `MultiplayerSpawner`：band=0/2 与 2→0 无残留成立，但 band=1 泄露 L2 字段（`surface`、`x` 等），**已否决**。
+  - `visibility_update_mode = VISIBILITY_PROCESS_NONE` 下必须调用 `update_visibility(peer)` 才会触发 spawner 生成/despawn；无 visibility filter 时 `update_visibility(peer)` 不会改写 `set_visibility_for()` 的值。
+  - `SceneMultiplayer.peer_packet` 信号在 4.8 实测为**两个参数** `(peer_id: int, packet: PackedByteArray)`；回退方案客户端据此收包。
+  - 说明：PoC 脚本为避免 L1/L2 坐标键冲突，临时用了 `stub_x / stub_y` 命名；正式实现统一用协议字段 `x, y`，由 band 决定精度（band=1 粗位、band=2 精确）。
 
 `silhouetteId` 契约（不新增字段、不降级）：
 - 注册表短键：`pose_stand` / `pose_down` / `pose_trapped`（权威姿态直出）；`gesture_stop` / `gesture_follow` / `gesture_danger` / `gesture_ok` / `gesture_rescue` / `gesture_look`（六类手势，客户端发意图、服务端校验状态合法性与冷却后广播）。
@@ -229,7 +235,7 @@ SettlementSummary = {
 
 - 收到权威状态后回滚本地实体到该 tick，重放未确认 pending 输入。
 - 位置差 < 0.05 世界单位平滑吸收；超阈值硬校正。
-- 【设计意图】权威状态以 `MultiplayerSynchronizer` 属性复制 + 自定义 tick 字段承载；和解触发点的精确回调（signal/帧序）待 4.8 PoC 确定。
+- 【设计意图】权威状态以逐客户端 payload（`send_bytes`，ADR-001）+ 自定义 tick 字段承载；和解触发点的精确回调（signal/帧序）待 4.8 PoC 确定。
 
 ### 5.3 插值
 
@@ -276,8 +282,8 @@ SettlementSummary = {
 
 | # | 项 | 为什么未核实 | 核实方式 |
 |---|---|---|---|
-| K1 | `MultiplayerSpawner` + 双 `MultiplayerSynchronizer` 在 4.8 stable 下是否严格实现 band=0 不下发/无残留 | 本机未安装 Godot，无 4.8 运行证据 | 安装 4.8 后做最小 headless PoC，抓客户端节点树与包 |
-| K2 | `set_visibility_for` / `update_visibility` 与 30Hz tick 的精确时序、`visibility_update_mode=VISIBILITY_PROCESS_NONE` 行为 | 类参考已核实方法存在，行为未实测 | PoC 打点 + gdUnit4 断言 |
+| K1 | `MultiplayerSpawner` + 双 `MultiplayerSynchronizer` 在 4.8 stable 下是否严格实现 band=0 不下发/无残留 | **已实测（2026-12-19）**：band=0/2/切换无残留成立，但 band=1 泄露 L2 字段；已按 ADR-001 改逐客户端 payload | 证据见 `docs/engine-reference/godot/README.md` §4 与 `tests/integration/visibility_poc_client.gd` |
+| K2 | `set_visibility_for` / `update_visibility` 与 30Hz tick 的精确时序、`visibility_update_mode=VISIBILITY_PROCESS_NONE` 行为 | **已实测（2026-12-19）**：需先 `update_visibility(peer)` 再 `set_visibility_for`；无 filter 时 `update_visibility` 不覆盖 set 值 | 同上 §4；30Hz 精确对齐（K6）仍未测 |
 | K3 | `SceneMultiplayer` 认证钩子（`send_auth`/`complete_auth`）在 4.8 的时序与重连 peer ID 绑定 | 4.4/4.5 文档确认存在，4.8 未测 | 4.8 类参考 + 双客户端重连测试 |
 | K4 | `server_relay=false` 是否确实阻断客户端间转发 | 行为依赖 peer 配置 | 4.8 实跑 + 抓包 |
 | K5 | RPC 动态节点 `add_child(..., force_read_name)` 的 4.8 精确签名 | 官方文档提示存在该参数 | 4.8 类参考 + 实跑 |
@@ -287,4 +293,4 @@ SettlementSummary = {
 | K9 | `HTTPClient` 在 headless 下调用本机 Python 旁路服务的行为 | 本机未安装 Godot | 最小连通测试 |
 | K10 | Web 通道（`WebSocketMultiplayerPeer`）的实际吞吐与延迟 | D2 未拍板，未做 PoC | 若 D2 要求 Web 再做专项 PoC |
 
-> 上述 K 项在核实前一律按设计意图处理；任何实现不得声称"已验证"。核实后更新本表并在 `docs/engine-reference/godot/VERSION.md` 留档（该文件由后续工程任务建立，本次不创建）。
+> 上述 K 项在核实前一律按设计意图处理；任何实现不得声称"已验证"。核实记录留档于 `docs/engine-reference/godot/README.md`（K1/K2 已实测，见其 §4）。

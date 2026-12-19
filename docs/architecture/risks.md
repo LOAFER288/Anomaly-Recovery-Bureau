@@ -13,7 +13,8 @@
 
 | ID | 风险 | 影响 | 概率 | 优先级 |
 |---|---|---|---|---|
-| R16 | **Godot 自建 StateView 失败：L0 实体数据泄漏 / 三档裁剪错位** | 高 | 中 | **P0** |
+| R16 | **Godot 自建 StateView 失败：L0 实体数据泄漏 / 三档裁剪错位**（2026-12-19 实测：双同步器 L1 泄露已坐实，ADR-001 改逐客户端 payload 规避） | 高 | 中 | **P0（已缓解，见 R24）** |
+| R24 | **逐客户端 payload 的带宽/差量实现/30Hz 对齐**（ADR-001 正式路线的剩余风险；K6 未验证） | 中 | 中 | P1 |
 | R1 | 联机同步质量不达标（橡皮筋、抖动、穿模）——B 无框架级 netcode，自研预测/和解 | 高 | 中 | **P0** |
 | R18 | **Godot 测试闭环重：引擎/CI 依赖与 headless 双客户端夹具缺失，交付无证据** | 高 | 中 | **P0** |
 | R20 | **AI 在 Godot 下调试难度上升：无 tsc 类型门、无 Playwright 快捷闭环** | 高 | 中 | **P0** |
@@ -41,18 +42,35 @@
 
 ## 2. 风险明细
 
-### R16 · Godot 自建 StateView 失败（B 路线头号风险）
+### R16 · Godot 自建 StateView 失败（B 路线头号风险）——**已实测坐实并规避（2026-12-19）**
 - **描述**：Godot 无 Colyseus `StateView`；若双 `MultiplayerSynchronizer` + `MultiplayerSpawner` 的逐 peer 可见性在 4.8 上行为不符预期，可能出现 L0 实体仍被下发/生成、L1 混入 L2 字段、band 切换残留旧状态。
 - **影响**：高——"有限信息"是核心恐怖机制，泄漏即玩法崩塌，且改客户端即可透视。
-- **概率**：中——官方类参考确认 `set_visibility_for` / `add_visibility_filter` / `update_visibility` 与 spawner 按可见性处理节点存在，但 4.8 stable 行为未实测。
-- **触发条件**：忘记把 `public_visibility` 设为 false；band=0 时只隐藏画面不下发控制；一个实体上 L1/L2 字段重名导致 L2 字段被 L1 同步器带出；可见性更新晚于广播一帧。
+- **概率**：原为"中"；**已实测证实部分失败**（T5-S1-VIS，1 服务端 + 2 headless 客户端，真实 ENet）。
+- **实测结果**：
+  - band=0 客户端节点树无实体、无字段包 → PASS；band=2 完整字段 → PASS；band 2→0 despawn、无残留 → PASS。
+  - **band=1 泄露 L2 完整字段**（服务端 `L2Sync` 已为 `false`，客户端仍收到 `surface=L2_SURFACE_MARKER`、`x=123`，10/10 采样全中，两客户端一致）→ **双同步器不能作为保密边界**。
+  - `VISIBILITY_PROCESS_NONE` 下必须调用 `update_visibility(peer)` 才触发 spawner 生成/despawn；无 filter 时 `update_visibility(peer)` 不改写 `set_visibility_for()` 的值。
+  - 回退方案（`send_bytes` 逐客户端 payload，L0 零字节，band=1 仅 stub 9 键，band=2 stub + L2）**四条断言全 PASS**，两客户端均可复现。
+- **缓解措施（已落地）**：
+  1. **ADR-001 定案**：可见性正式路线 = 逐客户端 payload（`SceneMultiplayer.send_bytes`），双同步器 PoC 作已否决证据保留、禁止启用（overview §3.4、protocol §3.3）。
+  2. 字段白名单单一事实来源 `game/shared/protocol.gd`；CI `schema_validate.py` 校验 `FIELD_STUB` 七字段、`FIELD_L2_OBSERVABLE` 与禁止字段。
+  3. 可见性计算放在 tick 末尾、广播之前；band=0 不发送任何字节；客户端不得推导 band。
+  4. 集成测试断言：`tests/integration/visibility_poc_client.gd`（L0 无节点/包、L1 无 L2 字段、L2 完整、2→0 无残留；FAIL 退出码非 0）。
+  5. 房间实体上限 200、空间分桶与射线数上限 512，避免裁剪本身拖垮 tick。
+- **预警信号（保留）**：任一客户端在 L0 区域收到实体 id；payload 出现 `anomalyType`/`alertValue`/`healthExact`；band 变化滞后超过 1 tick；band=1 payload 出现任何 L2 字段。
+
+### R24 · 逐客户端 payload 的带宽 / 差量实现 / 30Hz 对齐
+- **描述**：ADR-001 把可见性从引擎复制改为自研 payload 后，出现新的工程风险：每 peer 每 tick 组装 payload 的 CPU 与带宽、差量/基线与丢包恢复、重连全量快照、以及 `send_bytes` 与 30Hz tick 的精确对齐未验证（K6）。
+- **影响**：中——影响带宽成本、同步质量与峰值 CPU，不影响授权语义正确性。
+- **概率**：中——PoC 仅用 5Hz JSON 快照验证语义，未测 30Hz 与差量。
+- **触发条件**：4 人 × 200 实体全量 JSON 下发；未做差量/基线；`send_bytes` 在渲染帧而非固定 tick 调用；TCP/可靠通道承载高频状态造成队头阻塞；客户端无 0.6s 超时清理导致 band=0 残留旧状态。
 - **缓解措施**：
-  1. 双同步器字段白名单写进 `protocol_schema.gd`，CI 检查 L1/L2 字段互斥且 L1 只含七个 stub 字段。
-  2. 可见性计算放在 tick 末尾、广播之前；`visibility_update_mode = VISIBILITY_PROCESS_NONE`，显式 `update_visibility(peer)`。
-  3. 包级集成测试断言：L0 客户端节点树无该实体且无任何字段包；L1 无类型/血量/警觉/规则字段。
-  4. 回退方案预置：改 `rpc_id()` / `send_bytes()` 逐客户端自建 payload，L0 不发任何包（见 overview §3.4）。
-  5. 房间实体上限 200、空间分桶与射线数上限，避免裁剪本身拖垮 tick。
-- **预警信号**：任一客户端在 L0 区域收到实体 id；`state` 包出现 `anomalyType`/`alertValue`/`healthExact`；band 变化滞后超过 1 tick。
+  1. 正式实现用紧凑二进制 + 差量（按 tick 基线 + 增量，L1/L2 分档白名单不变），PoC JSON 只作语义参考。
+  2. 状态通道用 `unreliable_ordered`（关键事件才 reliable），每 tick 打包一次并在 tick 末尾发送。
+  3. 客户端对"无包 = 不可见"设超时清理（PoC 起点 0.6s），并在重连/首包时清空缓冲。
+  4. 用 tick 打点验证 30Hz 对齐（K6）；带宽压测（4 人 × 200 实体）列入阶段③技术门后续。
+  5. 控制 payload 大小：L1 仅 stub 9 键，L2 才带完整可观察字段；禁止把异常真实规则/内部状态编入 payload。
+- **预警信号**：单 tick payload 组装耗时 > 2ms；单 peer 带宽随实体数线性暴涨；出现 band=0 后客户端仍保留旧实体显示；30Hz 实际频率明显偏离。
 
 ### R1 · 联机同步质量不达标
 - **描述**：B 路线没有 Colyseus 0.18 的 `Predict`/reconciliation/rewind；预测、和解、远端插值全部自研，易出现橡皮筋、远端瞬移、交互提示与判定错位。
@@ -80,6 +98,7 @@
 
 ### R2 · 可见性契约被削弱 / 关键操作被篡改
 - **描述**：为省事把完整状态下发再由客户端隐藏；或回收/撤离/结算/交易被伪造绕过。
+- **2026-12-19 实测补充**：双 `MultiplayerSynchronizer` 在 band=1 泄露 L2 字段已被实测坐实，属本风险的具体发生形态；已按 ADR-001 改逐客户端 payload 规避（见 R16、R24）。
 - **影响**：高——信息差与成长经济同时崩塌。
 - **概率**：中。
 - **触发条件**：L1 stub 混入隐藏字段；意图未校验距离/所有权/冷却；结算未在服务端事务化；客户端自称 sessionId 被信任。
@@ -234,8 +253,8 @@
 
 ## 3. 近期必做（D1 已定 → 阶段③技术门）
 
-1. **安装 Godot 4.8 stable + 导出模板**，建立 `docs/engine-reference/godot/VERSION.md`（R6/R18）；本机此前实测未安装，不得跳过。
-2. **可见性裁剪 PoC**：验证双 `MultiplayerSynchronizer` + spawner 在 4.8 下做到 L0 不下发、L1 仅 stub、band 同 tick（R16/R9）；失败则启用 `rpc_id()` 回退方案。
+1. **安装 Godot 4.8 stable + 导出模板**，建立 `docs/engine-reference/godot/README.md`（R6/R18）；Godot 4.8 已于 2026-12-19 实装并跑通 headless 语法门（`4.8.stable.official.6b1d9928d`）。
+2. **可见性裁剪 PoC（已完成，2026-12-19）**：双同步器实测 band=1 泄露 L2 字段 → 已按 ADR-001 改逐客户端 payload（`send_bytes`），L0 零字节 / L1 仅 stub / L2 完整 / 2→0 无残留四条断言全 PASS；证据见 `docs/engine-reference/godot/README.md` §4 与 `tests/integration/run_visibility_poc.sh`。
 3. **三条基线测试**：`step()` 确定性、双客户端收敛、结算幂等（R1/R4/R5/R10）。
 4. **建立 CI 测试门**：`--check-only` + gdUnit4 + `schema_validate.py`，JUnit XML 作为证据（R18/R20）。
 5. **请产品负责人知悉/拍板**：D2' 分发形态（ENet 不支持 Web，PC MVP 不受影响）；Python sqlite3 旁路为专家团自决的基础设施调整（R22/R7）。

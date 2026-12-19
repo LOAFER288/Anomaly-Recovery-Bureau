@@ -122,27 +122,28 @@ flowchart LR
 6. **危险红晕只响应已确认威胁**：服务端仅在受伤/极近距离接触时发 `threatConfirmed {directionBand, tick}`；声音事件永远不喂给红晕，保护回声罐诱饵。
 7. **关键操作服务端权威**：见 §3.2 与 `protocol.md` §3.4，意图校验 + 状态机 + 冷却/速率 + 幂等键，结算事务化。
 
-### 3.4 可见性裁剪自建方案（B 路线最关键，重点）
+### 3.4 可见性裁剪正式方案（ADR-001：逐客户端 payload / send_bytes）
 
-A 路线靠 Colyseus `StateView`，Godot 必须自建。方案基于已核实的 Godot 原语：**`MultiplayerSynchronizer` 的逐 peer 可见性 + `MultiplayerSpawner` 按可见性生成/消失节点**。
+> **决策来源**：`docs/DECISIONS.md` ADR-001（2026-12-19）。本方案替代原"双 `MultiplayerSynchronizer` + `MultiplayerSpawner`"设计。
+> **实测依据**：`docs/engine-reference/godot/README.md` §4；PoC 代码 `game/server/visibility_poc.gd`、`tests/integration/visibility_poc_client.gd`；复现命令 `bash tests/integration/run_visibility_poc.sh fallback`。
 
-#### 3.4.1 实体节点上的双同步器
+#### 3.4.1 为什么不用双同步器（已实测否决的备选）
 
-每个可观察实体在服务端场景中由一个根节点承载两个同步器（字段名不能冲突）：
+Godot 4.8 stable 实测（1 headless 服务端 + 2 headless 客户端，真实 ENet）：
 
-| 同步器 | 复制字段 | 对某 peer 可见条件 |
-|---|---|---|
-| `L1Sync`（`public_visibility = false`） | `id, stub_x, stub_y, silhouetteId, facingBand, identityMark, band` | `band >= 1` |
-| `L2Sync`（`public_visibility = false`） | `x, y, surface, cue, healthBand, flashlightOn, alertBand, carrying, ...`（可观察字段，无异常真实规则） | `band == 2` |
+| 断言 | 双同步器结果 |
+|---|---|
+| band=0：客户端节点树无实体、无字段包 | PASS（节点不生成） |
+| band=1：只有 stub 七字段，无 L2 字段 | **FAIL**（服务端 `L2Sync` 对该 peer 已为 `false`，客户端仍收到 `surface=L2_SURFACE_MARKER`、`x=123`） |
+| band=2：拿到完整可观察字段 | PASS |
+| band 2→0：节点 despawn、无残留 | PASS |
 
-- `band=0`：**两个同步器都不可见** → 节点不在该客户端生成/同步，客户端连实体 id 都拿不到（L0 "根本不下发"，不是下发后隐藏）。【设计意图，4.8 stable 行为需 PoC 验证，见 §9 技术门】
-- `band=1`：只有 `L1Sync` 可见，客户端只得到 stub 字段。
-- `band=2`：两个都可见，客户端得到 stub + 完整可观察字段；视图层优先用 L2 的精确位置。
-- 用 `set_visibility_for(peer_id, bool)` 在服务端显式设置，而不是靠 filter 回调推导；同步器 `visibility_update_mode` 设为 `VISIBILITY_PROCESS_NONE`，在固定步长 tick 末尾统一 `update_visibility(peer_id)`，保证与 band 表同 tick 生效，避免渲染帧率改变可见性。
+结论：**双同步器在 band=1 无法保证 stub-only，不能作为信息保密边界**。其 PoC 代码与日志保留为证据，正式实现不得启用。
+附带实测结论：`visibility_update_mode=VISIBILITY_PROCESS_NONE` 下必须调用 `update_visibility(peer)`，否则 spawner 不生成/不 despawn；无 filter 时 `update_visibility(peer)` 不会覆盖 `set_visibility_for()` 的值。
 
-#### 3.4.2 每 tick 算法
+#### 3.4.2 正式方案：逐客户端 payload
 
-服务端固定步长处理顺序：输入 → 环境 → 异常 → AI → 交互/任务 → **可见性** → 广播。
+**服务端每 tick（30Hz）末尾、广播之前**：
 
 ```
 对每个房间、每个 tick：
@@ -151,32 +152,34 @@ A 路线靠 Colyseus `StateView`，Godot 必须自建。方案基于已核实的
      a. 求 ViewSources(p) = 自身近距圆盘 ∪ 朝向窄锥 ∪ 手电扩展锥
                           ∪ 队友手电共享锥 ∪ 已打开的门后区域 ∪ 持有物（恒在视图内）。
      b. 对每个候选实体 e（先经空间分桶粗筛）：
-          - 若 e 与任一 view source 无视线（服务端对同一份墙体线段做射线判定）→ band=0；
-          - 在外圈/弱光 → band=1；在光锥核心或交互距离内 → band=2。
-     c. 写 band_table[p][e.id] = band，并与上 tick 比较产生 visibilityChanged。
-  3. 对每个实体 e、每个 peer p：
-       L1Sync.set_visibility_for(p, band_table[p][e.id] >= 1)
-       L2Sync.set_visibility_for(p, band_table[p][e.id] == 2)
-       L1Sync.update_visibility(p) / L2Sync.update_visibility(p)
-  4. 广播离散事件：声音事件对所有 peer 下发（不受 band 限制），
-     visibilityChanged / knowledgeUnlock / threatConfirmed 定向下发。
+          调用 ArbVisibility.compute_band(observer, entity, walls, light_state) 得到 0/1/2。
+     c. 写 band_table[p][e.id]，与上 tick 比较产生 visibilityChanged。
+  3. 按 band 组装该 peer 的 payload：
+       band=0：不发送任何字节（不把实体 id 或字段放进任何包）。
+       band=1：只发 stub 七字段 id,x,y,silhouetteId,facingBand,identityMark,band + 信封 t,tick（共 9 键）。
+       band=2：stub 七字段 + 完整可观察字段 surface,cue,healthBand,flashlightOn,alertBand,carrying，
+               x,y 使用精确坐标。
+  4. 用 SceneMultiplayer.send_bytes(bytes, peer_id, mode, channel) 定向下发；事件另行 rpc_id 定向。
 ```
 
-关键点：
-- **服务端与客户端用同一份墙体线段数据**：服务端用它做保密判定，客户端用它构建 `LightOccluder2D`/`OccluderPolygon2D` 只做视觉。客户端遮罩不承担保密职责。
-- **队友手电**必须在服务端注册为权威光源并生成共享视图区；关灯/移开即回收，信息差立即重现。
-- **镜苔假光源**必须注册为权威光源，同时影响裁剪与 AI，否则"误导"机制落空。
-- **声音事件旁路**：`rpc_id(peer, ...)` 直接定向下发，只有声学属性，不受 band 影响；这是"未知先于确认"的结构性保证。
-- **回退方案（若双同步器 PoC 失败）**：放弃场景级自动复制，改为服务端逐客户端构造 payload，用 `rpc_id()` / `SceneMultiplayer.send_bytes(bytes, id, mode, channel)` 下发 L1/L2 快照；L0 干脆不发任何包。代价是自行实现增量/序列化/时序，但保密语义更直接、更易于包级断言。此回退不降级玩法契约。
+关键约束：
+
+- **band=0 是"不发送"，不是"发送后隐藏"**：L0 实体不出现在任何 payload 中，客户端无从得知其存在。
+- **客户端不推导 band**：只消费服务端下发的 `band`；shader 只做连续光照衰减与视觉边界。
+- **band 与同 tick 状态同包生效**：band 在 tick 末尾、广播之前计算，禁止滞后一 tick。
+- **字段白名单单一事实来源**：`game/shared/protocol.gd` 的 `FIELD_STUB`（7 字段）与 `FIELD_L2_OBSERVABLE`；L2 字段不得出现在 band=1 payload；`tools/ci/schema_validate.py` 持续校验。
+- **重连/首包**：新 peer 加入或重连后先发 `roomStatic`（墙体线段、种子、坐标系、tickRate），再按当前 band 发一次**全量** payload（不是增量），客户端清空插值/输入缓冲后按新 tick 同步。
+- **正式编码**：PoC 用 JSON 仅作验证；正式实现改为紧凑二进制 + 差量（L1/L2 分档字段白名单、按 tick 增量、ack/基线），减少带宽与 GC。
+- **声音事件旁路**：不受 band 限制，只带声学属性（方位档、强度、类型、失真度），不带实体身份/坐标；回放声与真实声同通道。
+- **队友手电、镜苔假光源**必须注册为权威光源，同时影响 `compute_band` 与 AI，否则误导机制落空。
+- **服务端与客户端共用同一份墙体线段数据**：服务端用它做视线判定（保密），客户端只用于 `LightOccluder2D`/`OccluderPolygon2D` 视觉。
 
 #### 3.4.3 性能约束
 
 - 起点：房间实体上限 200、玩家 ≤ 4；每 tick 最多 4 × 200 = 800 次 band 判定，30Hz 即 24k 次/秒。
-- 粗筛：空间网格分桶，只对落入玩家视图矩形（含最大光源半径）的实体做射线判定；单 tick 射线总数设上限（起点 512），超限告警并降级为粗判。
-- 服务器为 headless，无渲染开销，CPU 预算优先给模拟与裁剪；目标单 tick 裁剪 ≤ 2ms，实测后调参。
-- 客户端只消费 `band`，不做任何可见性推导；band 变化时允许短暂视觉过渡，但不得提前显示 L2 字段。
-
----
+- 粗筛：空间网格分桶，只对落入玩家视图矩形（含最大光源半径）的实体做射线判定；单 tick 射线总数上限 512，超限告警并降级为粗判。
+- 服务器 headless 无渲染开销，CPU 预算优先给模拟与裁剪；目标单 tick 裁剪 ≤ 2ms（未实测，实测后调参）。
+- payload 组装只对已算出的 band 做一次；禁止为每个 peer 重复做几何计算。
 
 ## 4. 状态同步策略
 

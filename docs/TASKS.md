@@ -41,7 +41,7 @@
 | S1-2 | 钉 Godot 4.8 stable + 已核实 API 与 K1–K10 留档 | engineering-lead | ✅ | `docs/engine-reference/godot/README.md` 含实测记录与 K1/K2 实测结论 |
 | S1-3 | Python sqlite3 旁路持久化服务骨架（事务 + 幂等） | engineering-lead | ⬜ | 幂等单测 |
 | S1-4 | 共享层协议 schema + 世界状态 + seeded RNG（纯 GDScript 值类型） | engineering-lead | ✅ | protocol/rng/world_state/step/visibility 已实现；schema 校验 51/51、17 项运行时冒烟通过；gdUnit4 单测脚本已写待装 addon 运行 |
-| S1-5 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | ⬜ | headless 双客户端加入并移动状态收敛 |
+| S1-5 | dedicated server 骨架：ENet 连接/房间/30Hz step/输入缓冲 | engineering-lead | ✅ | 3 进程实测 PASS：两客户端加入、30Hz tick（delta=0.03333）、越权输入 clamp 审计、band=0 时 payload 无对方、恢复后收敛；`bash tests/integration/run_net_poc.sh` exit 0（`game/server/raid_server.gd` + `game/client/net_client.gd`） |
 | S1-6 | 移动预测 + 和解 + 远端插值最小实现 | engineering-lead | ⬜ | headless 双客户端最终状态一致断言 |
 | S1-7 | **可见性裁剪 PoC（B 路线最大风险）** | engineering-lead | ✅ | **结论：双同步器 FAIL（band=1 泄露 L2 字段）、逐客户端 send_bytes PASS（四断言全过，两客户端复现）**；主理人已独立复跑确认；决策 ADR-001 改用逐客户端 payload（提交 3419b5b） |
 | S1-8 | 光照遮罩 SubViewport + LightOccluder2D 可见多边形 PoC | engineering-lead + art-director | ⬜ | 视觉截图 + 分项计时（目标值，不承诺） |
