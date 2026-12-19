@@ -61,6 +61,29 @@ grep -q "CLIENT\] CONNECT_TIMEOUT host=127.0.0.1 port=$DEAD_PORT" "$LOG_DIR/p2.l
 grep -q "CLIENT\] RETURN_MENU reason=connect_timeout" "$LOG_DIR/p2.log" && ok "RETURN_MENU reason=connect_timeout" || bad "无 RETURN_MENU"
 grep -q "MENU\] ERROR_SHOWN text=无法连接服务器 127.0.0.1:$DEAD_PORT" "$LOG_DIR/p2.log" && ok "菜单显示无法连接原因" || bad "菜单未显示错误"
 
+# P3（S10，ADR-018）：以真实主场景（run/main_scene=main_client）启动，--menu-auto-start=1 保留菜单并走真实
+#   「开始游戏」回调（不得出现 AUTO_START reason= 跳过菜单）→ from_menu=true 入局（--auto-walk 透传到对局）→ 退出 0。
+SETTINGS3="$LOG_DIR/settings3.cfg"
+timeout 40 "$GODOT_BIN" --headless --path "$PROJECT_ROOT" -- \
+  --menu-auto-start=1 --default-host=127.0.0.1 --default-port="$PORT" --default-nick=自动员 \
+  --settings-path="$SETTINGS3" --auto-walk=1 --quit-after=7 > "$LOG_DIR/p3.log" 2>&1
+RC3=$?
+echo "===== p3.log（主场景自动开始关键行） ====="
+grep -E "MENU\]|CLIENT\] (START|CONNECTED|WELCOME|STATE_FIRST|QUIT)" "$LOG_DIR/p3.log" | cut -c1-200 | head -20
+
+[ "$RC3" -eq 0 ] && ok "P3 主场景经菜单自动开始 exit 0" || bad "P3 exit $RC3"
+grep -q "MENU\] READY host=127.0.0.1 port=$PORT" "$LOG_DIR/p3.log" && ok "P3 菜单就绪（预填本局端口）" || bad "P3 菜单未就绪"
+grep -q "MENU\] AUTO_START reason=" "$LOG_DIR/p3.log" && bad "P3 被自动跳过菜单（AUTO_START reason=）" || ok "P3 未被跳过菜单（保留主菜单）"
+grep -q "MENU\] LAYOUT view=[0-9]*x[0-9]* start=" "$LOG_DIR/p3.log" && ok "P3 打印开始按钮布局（LAYOUT）" || bad "P3 无 LAYOUT"
+grep -q "MENU\] AUTO_START_MENU via=arg" "$LOG_DIR/p3.log" && ok "P3 菜单自动点开始（AUTO_START_MENU）" || bad "P3 未自动开始"
+grep -q "MENU\] START host=127.0.0.1 port=$PORT nick=自动员" "$LOG_DIR/p3.log" && ok "P3 MENU START（预填值）" || bad "P3 无 MENU START"
+grep -q "CLIENT\] START .*host=127.0.0.1 port=$PORT nick=自动员 .*from_menu=true" "$LOG_DIR/p3.log" && ok "P3 客户端 from_menu=true 且用菜单填的地址/昵称" || bad "P3 客户端启动行不符"
+grep -q "CLIENT\] CONNECTED" "$LOG_DIR/p3.log" && ok "P3 CONNECTED" || bad "P3 未 CONNECTED"
+grep -q "CLIENT\] WELCOME" "$LOG_DIR/p3.log" && grep -q "CLIENT\] STATE_FIRST" "$LOG_DIR/p3.log" && ok "P3 WELCOME+STATE_FIRST" || bad "P3 未入局"
+grep -q "CLIENT\] QUIT " "$LOG_DIR/p3.log" && ok "P3 QUIT 行（--auto-walk/--quit-after 透传到对局）" || bad "P3 无 QUIT"
+grep -q "SERVER\] JOIN session=s_0[0-9] .*nickname=自动员" "$LOG_DIR/server.log" && ok "P3 服务端 JOIN（自动员）" || bad "P3 服务端无自动员 JOIN"
+grep -q 'nickname="自动员"' "$SETTINGS3" && grep -q "address=\"127.0.0.1:$PORT\"" "$SETTINGS3" && ok "P3 设置落盘" || bad "P3 设置未落盘"
+
 kill "$SERVER_PID" 2>/dev/null || true
 wait "$SERVER_PID" 2>/dev/null || true
 SERVER_PID=""

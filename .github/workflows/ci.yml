@@ -128,7 +128,7 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_enemy_raid_poc.sh
-      - name: 回归：主菜单/入房/帮助浮层（S9-1，main_client + game_client headless + 真服务端，29 条断言）
+      - name: 回归：主菜单/入房/帮助浮层（S9-1 + S10-5 主场景自动开始 P3，main_client + game_client headless + 真服务端，41 条断言）
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_menu_boot_poc.sh

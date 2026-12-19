@@ -327,3 +327,33 @@
   - Web 构建未重导出验证本轮：导出页仍自动跳过菜单（保持 S3-6 口径），浏览器里使用菜单（含 LineEdit 输入法/焦点）未验证。
   - 启动器在 Linux/macOS 走 `GODOT_BIN`/PATH（本机仅在 Windows git-bash 实测）；端口探测为 UDP bind 近似（极短竞争窗口由服务端 `FATAL`+启动器报错兜底）。
   - 不改玩法与难度：S8 遗留的 4 人+听伥压测、真人躲敌手感、修复后听伥难度调平、CI runner 实跑、`wss` 线上部署等仍在待办。
+
+### ADR-018：可玩闭环真机验证——菜单 QA 钩子 + Web 默认走菜单 + 启动器真窗口闭环（loop/多窗口/exe）
+
+- **状态**：✅ 已采纳（2026-12-20，Sprint10）
+- **问题**（S9 之后「代码路径齐了，但真机没人验过」）：
+  1. S9 的「点开始游戏」只在 headless 探针里用 `pressed.emit_signal` / 直接调 `_on_start()` 验证过；真实窗口/浏览器里「玩家真的去点那个按钮」没有自动验证手段（自动化不知道按钮在画面哪里，也没有既保留菜单又能自动进入的入口）。
+  2. 一键开局启动器只在 `--players 0 --bots 2`（无窗口）路径跑过：`--loop` 再来一局、`--players 2` 多窗口、`--exe` 导出客户端这三条「玩家真会用到」的分支未实跑；`--players 1` 的窗口客户端需要人手点开始、手动退出。
+  3. Web 导出仍自动跳过菜单（S9 的兼容口径），浏览器用户看不到主菜单也填不了地址；且 `build/windows` 与 `build/web` 仍是 S8 时的产物，不含主菜单/简报/帮助。
+  4. 主菜单布局不对外暴露坐标，自动化无法在真实 canvas 上点按钮。
+- **决策**（**无协议/线格式/玩法数值变更**；`PROTOCOL_VERSION=2`）：
+  - **S10-1 菜单 QA 钩子**（`game/client/main_client.gd`，仅 QA/自动化，玩家不感知）：
+    - `--menu-auto-start=1`：强制保留主菜单（忽略 `--host/--port/--nickname/--auto-walk/--shot-path/--quit-after/--auto-start=1` 的「自动跳过菜单」判定；其余参数照常透传给对局），首帧布局后打印 `[MENU] AUTO_START_MENU via=arg` 并调用**真实按钮回调** `_on_start()`——与玩家点「开始游戏」同一条代码路径（地址校验→存设置→`arb_launch` meta→切场景→`game_client(from_menu=true)`）。
+    - `_ready` 在打印 `READY` 之后 `await get_tree().process_frame`（`is_inside_tree()` 守卫）再打印 `[MENU] LAYOUT view=WxH start=x,y,w,h`（`start_btn.get_global_rect()`）；P1/P2 探针口径不变（READY 仍在 await 之前）。
+  - **S10-2 Web 默认显示主菜单**：移除「Web 自动跳过菜单」分支（不再出现 `AUTO_START reason=web`）；Web 打开即主菜单，地址预填 `页面主机:8920`，状态栏加网页版说明（需服务端以 WebSocket 启动）；传输仍 `OS.has_feature("web") → ws`（https 页面自动 wss）。明确的 CLI 参数（`--port=` 等）仍可跳过菜单，自动化口径保留。
+  - **S10-3 Web E2E 真实点击**（重写 `tests/integration/export_smoke/web_cdp_check.js` + `run_export_runtime_smoke.sh` B）：真 Chrome（Playwright-Core）加载导出页 → 等 `[MENU] READY/LAYOUT` → 截主菜单图 → 按 LAYOUT 的视口坐标 + canvas `getBoundingClientRect()` 换算 CSS 坐标 → `page.mouse` 真实按下/抬起点「开始游戏」→ 等 `[CLIENT] STATE_FIRST` → 截对局图。断言：无 `AUTO_START reason=`、`MENU READY host=127.0.0.1 port=8920`、`LAYOUT`、`MENU START ... nick=回收员`、`CLIENT START ... from_menu=true`、CONNECTED/WELCOME/STATE_FIRST、服务端 JOIN 回收员、菜单图与对局图各 >5KB。
+  - **S10-4 启动器真窗口闭环**（新增 `tests/integration/run_launcher_live.sh`；需桌面会话 + 已导出 exe，不入 `run_all`/CI）：
+    - L1 `--players 1 --bots 1 --loop`（`--pass-arg=--menu-auto-start=1 --auto-walk=1 --quit-after=25`，`printf '\n'` 喂一次 Enter；`--window-open 2 --window-close 8` 关窗失败结算）：两轮 START（seed 不同）、两轮窗口日志 `MENU READY`（且无 `AUTO_START reason=`）/`AUTO_START_MENU`/`MENU START`/`from_menu=true`/`WELCOME+STATE_FIRST`/`SETTLED`/`QUIT code=0`、两轮服务端 JOIN（回收员+机器人1）与 `PHASE_SETTLED outcome=failed`、2×`BYE joined=2 exit=0`、`settings.cfg` 落盘；第二轮后 stdin EOF 由 `input()` EOFError 正常退 0。
+    - L2 `--players 2 --bots 1`：2 窗口（玩家1/玩家2）+ 1 机器人 = 3 人；服务端 3 条 JOIN；`settings_p1.cfg`/`settings_p2.cfg` 各自落盘；两窗口均 from_menu→SETTLED→QUIT 0；`BYE joined=3 exit=0`。
+    - L3 `--exe build/windows/AnomalyRecoveryBureau.exe --players 1 --bots 1`：导出 exe 走菜单（`MENU READY`/`MENU START`/`from_menu=true`）→ SETTLED → QUIT code=0；服务端 JOIN 回收员+机器人1（前提：用当前代码重导出 exe）。
+  - **S10-5 `run_menu_boot_poc.sh` 增 P3**（headless，入 CI）：真实主场景（`run/main_scene`）+ `--menu-auto-start=1 --default-host --default-port --default-nick --auto-walk=1 --quit-after=7`：断言 `MENU READY`（预填本局端口）、无 `AUTO_START reason=`、`LAYOUT`、`AUTO_START_MENU`、`MENU START`、`CLIENT START ... from_menu=true` 且 host/port/nick 取自菜单、CONNECTED/WELCOME/STATE_FIRST、QUIT、服务端 JOIN 自动员、设置落盘。
+- **证据**：
+  - `run_menu_boot_poc.sh` **41/41 PASS**（原 29 + P3 12）；`run_launcher_live.sh` **45/45 PASS**（L1 26 / L2 11 / L3 8；含 `--loop` 两轮，seed 18453→86901 示例）；`run_export_runtime_smoke.sh` **18/18 PASS**（A exe 5 条不变；B Web 13 条：Chrome 点击换算 css=292.0,368.5，主菜单截图 55.9KB、对局截图 106KB，目检主菜单中文与网页版说明正常）。
+  - 重导出当前代码：Windows exe（112.8MB，`--export-release "Windows Desktop"`）与 Web（`index.pck` 8.25MB，`build/web/index.html` 2026-12-20 00:10）；`main_client.gd --check-only` 通过。
+  - `run_all.sh` **24 步 857s 全绿**（menu_boot 17s，含新增 P3；其余步骤同量级：e2e 147s / ws 138s / fullroom 158s / exit_guard 32s / settle_contention 17s 重试后过 / launcher_smoke 37s）。
+- **未验证 / 风险**：
+  - 仍是「程序化驱动」而非真人手：`--menu-auto-start` 调的是按钮回调（不是鼠标事件）；真实鼠标点击只在 Web（Chrome/CDP）上验证过；桌面窗口的真实鼠标/键盘输入（LineEdit 输入法、Tab 焦点、按钮 hover）未做自动注入；`play.bat` 双击的 cmd 窗口体验仍靠 `pause` 兜底，未真人确认。
+  - `run_launcher_live.sh` 需桌面会话 + 已导出 exe，不入 `run_all`/CI；L1/L2 窗口在测试机 960×540 会话下通过（两窗口同屏），多显示器/DPI 缩放/窗口遮挡未验。
+  - `--menu-auto-start=1` 是 QA 参数，不是游戏功能；正式玩家路径不经过它。
+  - Web：仍未验证 Firefox/Safari、移动端触屏点按、HTTPS/wss 线上反代、Web 输入框的 IME/剪贴板；Web 昵称默认「回收员」、设置写 IndexedDB。
+  - 玩法层未改动：4 人满员+听伥、真人躲敌手感与听伥难度调平、同时断线风暴、潮期听感调平、CI runner 实跑、guard 低配机标定仍在待办。

@@ -2,7 +2,7 @@
 
 2D 俯视角 · 多人合作（1–4 人）· PvE · 搜打撤 · 恐怖探索 · Godot 4.8 原生
 
-> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。
+> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。**S10 起这条「真机」路径有自动实测**：真实窗口经主菜单打完一局（`--loop` 两轮 / 双窗口 / 导出 exe）、浏览器（Chrome）里真实鼠标点击主菜单「开始游戏」入局，全部 PASS。
 > 尚未验证：真实玩家试玩（Go/No-Go）、精细美术/音频、4 人长时稳定性、公开服务器部署。
 > 立项方案：[《项目立项与开发方案》](docs/PROJECT-CHARTER.md) ｜ 灰盒唯一执行口径：[docs/gdd/graybox-mvp-spec.md](docs/gdd/graybox-mvp-spec.md)
 
@@ -23,6 +23,8 @@ python tools/launcher/play_launcher.py --help
 主菜单：填**昵称**（结算与跨局解锁记忆用，最多 12 字）与**服务器**（`主机:端口`，默认 `127.0.0.1:8920`，`play.bat` 会自动预填本局端口），点「开始游戏 / 回车」。设置记在 `user://arb_settings.cfg`。进入对局后：`H`/`F1` 随时看操作帮助；准备阶段 10 秒有开局简报（目标/撤离/键位）；`Esc` 或关窗弹退出确认（联机不暂停）；结算后按 `Enter` 退出；`play.bat --loop` 会问「再来一局」（换新随机地图）。连接失败或中途断线会自动回菜单并提示原因、保留刚才填的地址。每局日志/设置/账本在 `build/play/`（不入库）。
 
 > 也可以不用启动器，手动开服 + 开客户端（见下文「运行方法」）；`godot --path .` 默认进主菜单，带 `--host/--port/--nickname` 等参数时自动跳过菜单直连（自动化/导出冒烟沿用）。
+>
+> Web 版（`build/web/`，先按下方「导出」命令导出）：把 `build/web` 用任意静态服务托管（本机调试如 `python -m http.server 8080 -d build/web`，服务端加 `--transport=ws` 启动 `raid_room_server.gd`），浏览器打开即主菜单——地址默认填「页面主机:8920」（https 页面自动走 wss），点「开始游戏」。
 
 ## 现在能玩到什么（灰盒）
 
@@ -36,6 +38,7 @@ python tools/launcher/play_launcher.py --help
 - **本地预测（S3-1）**：`active` 阶段本地玩家走 `prediction.gd`（同一 `ArbStep` + colliders + 负重移速本地重算，30Hz 输入节拍，按 `ackSeq` 和解）；远端仍 100ms 插值。
 - **双传输（S3-3 / D2'）**：服务端/客户端/bot 支持 `--transport=enet`（默认，UDP）或 `--transport=ws`（WebSocket，浏览器/Web 导出通道）；消息层完全相同。已实测 `--export-release` 导出 Windows 单文件 exe 与 Web 构建（`build/` 不入库）。
 - **入口与上手（S9，ADR-017）**：主菜单（昵称/服务器/开始/退出 + 设置记忆）→ 对局；本地一键启动器 `play_launcher.py`（自动挑空闲端口、起服、开客户端、等待就绪、收尾、可选 `--loop` 再来一局/`--bots` 自动队友/`--exe` 导出客户端）；开局 10 秒简报卡；`H`/`F1` 帮助浮层；连接超时/断线自动回菜单显示原因并预填；HUD 任务目标显示中文类别（回声罐/噤声偶/镜苔/浮石）。
+- **入口真机验证（S10，ADR-018）**：真窗口经主菜单入局并结算（含 `--loop` 换种子两轮、双窗口 3 人、导出 exe 客户端）；Web 构建（`build/web/`，静态服务即可，建议同源反代）打开即主菜单、预填页面主机:8920，真实鼠标点击「开始游戏」经 ws 入局；菜单提供 `[MENU] LAYOUT` 坐标供自动化点击，`--menu-auto-start=1` 为 QA 专用（保留菜单并走真实开始回调）。
 
 ## 快速导航
 
@@ -109,6 +112,10 @@ godot --headless --path . --export-release "Windows Desktop" build/windows/Anoma
 godot --headless --path . --export-release "Web" build/web/index.html
 # 一键启动器（无窗口路径：自动挑端口 + 起服 + 2 机器人短局）
 bash tests/integration/run_launcher_smoke.sh
+# 导出产物冒烟（先导出）：Windows exe 联机 + Web 构建 Chrome 真实点击主菜单入局（需 Chrome + playwright-core）
+bash tests/integration/run_export_runtime_smoke.sh
+# 启动器真窗口闭环（需桌面显示环境 + 已导出 exe）：单窗口经菜单+机器人+--loop 两轮 / 双窗口 3 人 / exe 客户端
+bash tests/integration/run_launcher_live.sh
 # gdUnit4 单元测试（tests/unit 3 套件 16 条）
 bash tests/integration/run_gdunit4.sh
 # 窗口类（需桌面显示环境）
@@ -118,16 +125,17 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**launcher_smoke**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 24 步 859s 全绿（Sprint9） |
-| `run_menu_boot_poc.sh`（S9-1） | 真实 `main_client.tscn` + `game_client.tscn`（headless）+ 真服务端：菜单就绪、非法地址被拒、点开始切场景（from_menu）、入局收 state、设置落盘、H 开关帮助（HUD model 同步）、帮助开着 Esc 只关帮助；另跑连接失败回菜单探针（CONNECT_TIMEOUT→RETURN_MENU→错误提示/预填/旧客户端释放） | 29 断言 |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**launcher_smoke**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 24 步 857s 全绿（Sprint10） |
+| `run_menu_boot_poc.sh`（S9-1 / S10-5） | 真实 `main_client.tscn` + `game_client.tscn`（headless）+ 真服务端：菜单就绪、非法地址被拒、点开始切场景（from_menu）、入局收 state、设置落盘、H 开关帮助（HUD model 同步）、帮助开着 Esc 只关帮助；连接失败回菜单探针（CONNECT_TIMEOUT→RETURN_MENU→错误提示/预填/旧客户端释放）；**P3** 主场景 + `--menu-auto-start=1`（保留菜单、LAYOUT、走真实开始回调、from_menu=true 入局退出 0） | 41 断言 |
 | `run_launcher_smoke.sh`（S9-2） | `play_launcher.py` 无窗口路径（`--players 0 --bots 2`）：自动挑端口、起服 READY、2 机器人 A/B、短窗关窗失败结算、SERVER_DONE（settled_hold/failed）、BYE joined=2、机器人 DONE code=0 settled=true；空客户端配置立即失败 | 12 断言 |
+| `run_launcher_live.sh`（S10-3，桌面会话） | 启动器**真窗口**闭环：L1 单窗口经菜单（`--menu-auto-start`）+ 1 机器人 + `--loop` 两轮（新种子、2×SETTLED/QUIT 0/BYE exit=0、settings 落盘）；L2 双窗口（玩家1/玩家2）+ 1 机器人=3 人、独立设置文件；L3 导出 exe 经菜单进入结算 | 45 断言（L1 26 / L2 11 / L3 8） |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI（含听伥静态灯不钉死/不抖振）/任务/结算数值 | 129 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
 | `run_silhouette_poc.sh` | 剪影姿态/手势/徽记 + `[WINDOW]` 滑窗 13 条 | 双客户端 |
 | `run_gdunit4.sh` | RNG / step 确定性 / visibility 纯函数单测 | 16/16 |
 | `run_view_poc.sh all` + `run_graybox_client_smoke.sh` | 光照三档量化/假光源/可访问性/客户端截图 | 53 断言 + 截图 |
-| `run_export_runtime_smoke.sh`（S3-6） | 导出 Windows exe 联机运行（ENet）+ Web 构建 Chrome 实加载联机（ws）+ 截图 | 12 断言 |
+| `run_export_runtime_smoke.sh`（S3-6 / S10-2） | Windows 导出 exe 联机运行（ENet，截图非全黑）；Web 构建 Chrome 真实加载：主菜单就绪（未被 AUTO_START 跳过）→ 按 LAYOUT 坐标真实鼠标点击「开始游戏」→ ws 联机入局（from_menu=true / CONNECTED / WELCOME / STATE_FIRST）+ 主菜单与对局双截图 | 18 断言 |
 | `run_tide_secondary_poc.sh`（S4-1） | 回声潮二次放大：异常内部噪声 ×2/失真/重播/阈值/豁免/上限/确定性 | 11 断言 |
 | `run_settle_async_poc.sh`（S4-2） | 异步结算：关窗失败 SETTLED（total=0/lost_cargo）、落账 1 行、SETTLE 先于 PHASE_SETTLED、DONE | 8 断言 |
 | `run_settle_timeout_poc.sh`（S5-1） | 结算 sidecar 挂起（代理夹具）：超时降级 SETTLED+`settleError`、SETTLE_ERROR、孤儿回收、收尾不被阻塞 | 17 断言 |
@@ -139,7 +147,7 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_enemy_raid_poc.sh`（S8） | 1 服务端 + 听伥 1 只（`--enemy-count=1`，TEST_OVERRIDE 摆位）+ 2 机器人（victim 站桩开手电 / rescuer 走近救援）：受击 `threatConfirmed` 专发不广播、倒地→3s 救起→无敌、转追救援者、团灭失败结算与账本 | 33 断言（墙钟 ≈52s） |
 | `run_tenplayer_rehearsal.sh`（S6-3） | 10 个自动玩家按 `seed_book.json` 3 波（10/10/6 人）实跑 15 场共用一本账：排期/种子差异/逐场落账/跨局解锁 150 | 32 断言（≈16 分钟，不入 CI） |
 
-> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、enemy_raid、menu_boot、launcher_smoke、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI，10 人彩排（≈16 分钟整局）也不入 CI。
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、enemy_raid、menu_boot、launcher_smoke、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI（`run_launcher_live.sh`、`run_export_runtime_smoke.sh`、`run_graybox_client_smoke.sh` 等，需桌面会话/Chrome），10 人彩排（≈16 分钟整局）也不入 CI。
 
 ## 技术栈（D1=B：Godot 4.8 原生）
 
@@ -172,11 +180,11 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 - `settle.py` 已移出 tick（S4-2，WorkerThreadPool 异步 + `_sidecar_mutex` 串行写库）；有 10s 看门狗与降级结算（S5-1，`--settle-timeout-s`）与 4 人满员/长局压测（S5-3）。tick 路径已无同步子进程调用：入房读 `profile_unlocks` 自 S7-1 起异步（`JOIN_DEFER`→工作线程→`JOIN_RESUME`；读档中掉线 `JOIN_CANCELLED`）；旁路调用自 S7-2 起默认外包进程级守卫 `sidecar_guard.py`（阈值=看门狗+2s，超时 kill 子进程并返回 `guard_timeout after Ts (sidecar killed)`，可用 `--sidecar-guard-timeout-s=0` 关闭）——守卫只 kill 直接子进程、不杀孙进程，若守卫自身卡死仍由看门狗降级兜底。多人多进程共用一本 sqlite 在 Windows WAL 下偶发 `readonly/locked`：已加 busy_timeout + 12 次瞬时错误退避重试（S6-2，`run_settle_contention_poc.sh` 8/8、10 人彩排 0 次 `SETTLE_ERROR`）——属应用层缓解，重试耗尽仍会降级。异步入房使 `sessionId`/徽记按读档完成顺序分配（非 hello 到达顺序），同刻进房的昵称↔序号不固定；守卫给每次 sidecar 调用增加一层 python 进程开销（入房/结算单次墙钟约 0.6–0.9s，均在主线程之外，低配机未标定）。
 - **听伥联机路径（默认 `--enemy-count=1`）自 S8 起才真正跑通**：此前所有联机测试都带 `--enemy-count=0`。首跑暴露并修复：听伥出生点常与房间灯重合 → 激活后逐 tick investigate↔search 振荡、永不出生点（约一半种子；修复后不再对同一静态刺激重复 investigate，sim 129/129）；服务端首次下发 `threatConfirmed`（仅受击者，HUD 红晕）；`run_enemy_raid_poc.sh` 33/33（2 人脚本化 bot：两击倒地→救起→无敌→转追→团灭）。**未验证**：4 人满员 + 听伥联机、真人躲敌手感与红晕可读性、修复后听伥「逐灯调查」的难度/节奏（需真人调平）、红晕像素级自动断言；`--enemy-at` 仅测试后门。
 - 回声潮已覆盖异常内部噪声二次放大（S4-1：`emit_filter`）；潮期内部重播增多后的听感/强度平衡未做真人试玩调平。
-- 导出模板已安装；Windows exe 与 Web 构建均已实测可加载并联机（`run_export_runtime_smoke.sh` 12/12，Chrome headless + 软件 WebGL）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
+- 导出模板已安装；Windows exe 与 Web 构建均已用当前代码重导出实测可加载并联机（`run_export_runtime_smoke.sh` 18/18，Chrome headless + 软件 WebGL；Web 走「主菜单 → 真实点击开始 → ws 入局」）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。
 - 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
-- **S9 可玩入口的未验证项**：`play.bat` 双击本身（cmd 窗口）与 `--players 1` 的完整真人「点开始→打完一局→Enter 退出→再来一局」交互未由真人手动走完；已自动验证的是——主菜单 headless 驱动（点开始/非法地址/设置落盘/H 帮助/Esc 行为 29 断言）、连接失败回菜单（探针）、`play_launcher.py` 无窗口路径（起服/2 机器人/结算/DONE，12 断言）、带 `--port` 等 CLI 时主场景自动跳过菜单直连（窗口实测）、`--default-host/--default-port` 启动菜单窗口（实测 `[MENU] READY`）；主菜单/开局简报/帮助三张窗口截图经人工目检布局，但未入自动像素断言。`--bots` 队友是脚本化 A/B 机器人（非真人）；`--exe` 导出客户端路径与 `--loop` 的「再来一局」分支未实跑（继承 S3-6 导出冒烟口径：导出 exe 带 CLI 自动跳过菜单直连）。
-- Web 构建的主场景现在也是主菜单：**Web 导出仍自动跳过菜单直连**（保持 S3-6 冒烟口径），浏览器里的菜单交互未验证（Web 构建未重导出验证本轮改动）。
+- **S9/S10 可玩入口的验证边界**：S10 已用真机自动实测——真窗口经主菜单入局并结算（`run_launcher_live.sh` 45/45：单窗口+1 机器人+`--loop` 两轮新种子、双窗口 3 人、导出 exe 经菜单；`--menu-auto-start=1` 走真实「开始游戏」回调而非人手鼠标）、浏览器（Chrome headless + 软件 WebGL）真实鼠标点击主菜单入局（`run_export_runtime_smoke.sh` 18/18，主菜单/对局双截图）；主菜单 headless 驱动与失败回菜单共 41 断言（含主场景 P3）。**仍未验证**：真人手点一遍 `play.bat`（cmd 窗口体验、鼠标/键盘/输入法、结算页 Enter、`--loop` 问询）、桌面窗口的真实键鼠注入、`--bots` 是脚本化 A/B 机器人（非真人队友）、多显示器/DPI 缩放；菜单/简报/帮助截图仅目检，无像素级断言。
+- Web 构建（已用当前代码重导出）：打开即主菜单（预填页面主机:8920、网页版说明），Chrome 里真实点击「开始游戏」→ ws 入局已验证；**未验证**：Firefox/Safari、移动端触屏、HTTPS/wss 线上反代部署、Web 输入框的 IME/剪贴板（昵称默认「回收员」，设置写 IndexedDB）。
 - Web 通道（D2'）传输层 `--transport=ws`（含 bot 完整结算局）与浏览器真实加载均已实测；Web 构建默认即 ws，页面为 https 时自动 wss。线上 HTTPS/wss 部署层未验证。
 - 产品负责人已授权（2026-12-19）：除真人试玩外，后续普通技术/设计决策由主理人按最优判断推进，不再逐项请示。
 

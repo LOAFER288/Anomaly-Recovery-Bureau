@@ -202,3 +202,17 @@
 | S9-3 | 开局简报（prepare 居中卡）+ `H`/`F1` 帮助浮层（Esc 先关帮助）+ HUD 任务目标中文类别名 + prepare 引导条文案修正 | ✅ | 逻辑：`menu_boot_poc` help_open/hud model/Esc；呈现：三张 960×540 窗口截图人工目检（`build/ui_shots/`，不入库），据目检修菜单换行与任务栏英文 id 溢出；窗口冒烟 `run_graybox_client_smoke.sh` PASS；逐脚本 `--check-only` 通过 |
 | S9-4 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **24 步 859s 全绿**；`ci.yml` 增 menu_boot/launcher_smoke（runner 未实跑）；ADR-017、README、ROADMAP、engine-ref §19、本表、工作日志、MEMORY 同步 |
 | S9-5 | 遗留（S10 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（材料见 `playtest/`）；`play.bat` 双击/`--players 1` 真人全程手动走一遍、`--loop`/`--exe`/多窗口路径实跑；菜单/简报/帮助像素级断言与可读性；Web 重新导出验菜单；4 人满员+听伥压测、真人躲敌手感、听伥难度调平、同时断线风暴、`wss` 线上部署、CI runner 实跑、guard 低配机标定、潮期听感调平 |
+
+---
+
+## Sprint10：可玩闭环真机验证——菜单 QA 钩子 + Web 默认走菜单 + 启动器真窗口闭环（2026-12-20）
+
+> 继续按长期授权不在真人处停等：把 S9「代码路径齐了但真机没人验过」的空白补上——真实窗口经主菜单打完一局（`--loop` 两轮 / 双窗口 / 导出 exe）、浏览器真实点击菜单、当前版本重导出。决策：ADR-018。**无协议/线格式/玩法数值变更**（`PROTOCOL_VERSION=2`）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S10-1 | 菜单 QA 钩子 + 布局打印 + Web 默认走菜单：`--menu-auto-start=1`（保留菜单、忽略自动跳菜单参数、布局后走真实 `_on_start` 回调、打 `AUTO_START_MENU`）；`_ready` 首帧后打 `[MENU] LAYOUT view=WxH start=x,y,w,h`；移除 Web 自动跳过分支（Web 打开即主菜单、预填页面主机:8920、网页版状态说明、仍 ws/wss） | ✅ | `run_menu_boot_poc.sh` P3（headless 主场景）12 条全 PASS；`main_client.gd --check-only` 通过 |
+| S10-2 | 当前版本重导出 + Web 真实点击 E2E：重导出 Windows exe 与 Web；重写 `web_cdp_check.js`（等 READY/LAYOUT → 截主菜单 → 按 LAYOUT+canvas rect 换算 CSS 坐标真实鼠标点击 → 等 STATE_FIRST → 截对局）；`run_export_runtime_smoke.sh` B 改断言 | ✅ | `run_export_runtime_smoke.sh` **18/18 PASS**（A exe 5 条不变；B 13 条：无 `AUTO_START reason=`、`MENU READY host=127.0.0.1 port=8920`、`LAYOUT`、`MENU START nick=回收员`、`from_menu=true`、CONNECTED/WELCOME/STATE_FIRST、服务端 JOIN、菜单图 55.9KB + 对局图 106KB；点击 css=292.0,368.5）；目检 Web 主菜单中文正常 |
+| S10-3 | 启动器真窗口闭环（新脚本 `run_launcher_live.sh`，桌面会话手动/发布前跑）：L1 单窗口经菜单 + 1 机器人 + `--loop` 两轮（`printf '\n'` 喂 Enter，新种子，两轮 SETTLED/QUIT 0）；L2 两窗口 + 1 机器人 = 3 人、独立设置文件；L3 导出 exe 经菜单进入结算 | ✅ | `run_launcher_live.sh` **45/45 PASS**（L1 26 / L2 11 / L3 8；seed 18453→86901；三轮均 `BYE … exit=0`、`PHASE_SETTLED outcome=failed`） |
+| S10-4 | 回归/文档同步 | ✅ | `run_all.sh` **24 步 857s 全绿**（menu_boot 17s）；ADR-018、README、ROADMAP、engine-ref §20、本表、MEMORY、工作日志同步 |
+| S10-5 | 遗留（S11 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（材料见 `playtest/`）；真人手点一遍 `play.bat`（鼠标/键盘/输入法）；桌面窗口真实键鼠注入；`play.bat` 在无 `python` 但有 `py` 启动器机器上的兼容；4 人满员+听伥压测与真人躲敌/听伥难度调平；同时断线风暴；`wss` 线上反代部署；Firefox/Safari/移动端 Web；潮期听感调平；CI runner 实跑；guard 低配机标定；`run_launcher_live.sh` 纳入发布前清单 |

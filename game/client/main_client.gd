@@ -5,8 +5,12 @@
 #   - 开始游戏：解析 "主机:端口"（缺端口=8920）→ 存设置 → 写 SceneTree meta "arb_launch" → 实例化
 #     game_client.tscn 替换当前场景；
 #   - CLI/自动化兼容：检测到 --host= / --port= / --nickname= / --auto-walk= / --shot-path= / --quit-after= /
-#     --auto-start=1 或 Web 导出时跳过菜单直接进入 game_client（保持导出冒烟/窗口测试口径）；
+#     --auto-start=1 时跳过菜单直接进入 game_client（保持导出冒烟/窗口测试口径）；
 #     --default-host= / --default-port= / --default-nick= 只预填不跳过（play_launcher 用它把菜单指到刚开的服）。
+#     --menu-auto-start=1（S10，QA/自动化）：强制保留菜单（忽略上面的「自动跳过」参数），布局完成后走真实
+#     「开始游戏」回调 `_on_start()`；配合 --default-* 即「像玩家一样从菜单进入」。
+#   - Web：默认显示菜单（S10 起不再自动跳过；地址预填为页面主机 + 8920，传输走 ws/wss），状态栏有网页版说明。
+#   - 首帧布局后打印 `[MENU] LAYOUT view=WxH start=x,y,w,h`（供浏览器/自动化按真实按钮坐标点击）。
 #   - game_client 连接失败/断线回菜单时通过 meta "arb_menu_error" / "arb_menu_prefill" 传回错误提示与预填值。
 # 依赖：Godot Control + 内嵌 NotoSansSC（同 HUD，Web 中文字体可用）；不引用 server/。
 extends Control
@@ -39,6 +43,7 @@ var quit_btn: Button
 var status_label: Label
 
 var _starting: bool = false
+var _menu_auto_start: bool = false
 
 
 func _ready() -> void:
@@ -61,6 +66,8 @@ func _ready() -> void:
 			cli_port = int(text.substr(15))
 		elif text.begins_with("--default-nick="):
 			cli_nick = text.substr(15)
+		elif text.begins_with("--menu-auto-start="):
+			_menu_auto_start = text.substr(18) == "1"
 		elif text.begins_with("--auto-start="):
 			if text.substr(13) == "1":
 				auto_reason = "auto_start_arg"
@@ -68,8 +75,9 @@ func _ready() -> void:
 				or text.begins_with("--auto-walk=") or text.begins_with("--shot-path=") or text.begins_with("--quit-after="):
 			if auto_reason == "":
 				auto_reason = "cli_args"
-	if OS.has_feature("web") and auto_reason == "":
-		auto_reason = "web"
+	if _menu_auto_start:
+		# 显式要求「从菜单开始」：其余参数仍透传给对局（--auto-walk/--quit-after 等），但不跳过菜单。
+		auto_reason = ""
 	if auto_reason != "":
 		print("[MENU] AUTO_START reason=", auto_reason)
 		# _ready 期间场景树还在装配，add_child 必须延后到本帧末。
@@ -89,6 +97,8 @@ func _ready() -> void:
 		default_nick = cli_nick
 
 	_build_ui()
+	if OS.has_feature("web"):
+		_set_status("网页版：服务器地址填 主机:端口（默认当前页面主机 + 8920 端口，需服务端以 WebSocket 启动），点击「开始游戏」进入。", false)
 	var addr_text: String = "%s:%d" % [default_host, default_port]
 	var nick_text: String = default_nick
 	if get_tree().has_meta("arb_menu_prefill"):
@@ -109,6 +119,16 @@ func _ready() -> void:
 		print("[MENU] ERROR_SHOWN text=", err_txt)
 	print("[MENU] READY host=", default_host, " port=", default_port, " nick=", default_nick,
 		" settings=", settings_path)
+	# 等首帧布局完成：打印「开始游戏」按钮的真实位置（Web/自动化点击用），需要时自动点开始。
+	await get_tree().process_frame
+	if not is_inside_tree():
+		return
+	var vp: Vector2 = get_viewport_rect().size
+	var sr: Rect2 = start_btn.get_global_rect()
+	print("[MENU] LAYOUT view=%dx%d start=%.0f,%.0f,%.0f,%.0f" % [int(vp.x), int(vp.y), sr.position.x, sr.position.y, sr.size.x, sr.size.y])
+	if _menu_auto_start:
+		print("[MENU] AUTO_START_MENU via=arg")
+		_on_start()
 
 
 func _make_theme() -> Theme:
