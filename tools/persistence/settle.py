@@ -41,6 +41,12 @@ CREATE TABLE IF NOT EXISTS settlement_ledger (
     UNIQUE (session_id, extraction_id)
 );
 CREATE INDEX IF NOT EXISTS idx_settlement_ledger_session ON settlement_ledger(session_id);
+CREATE TABLE IF NOT EXISTS profile_unlocks (
+    nickname TEXT NOT NULL,
+    unlock TEXT NOT NULL,
+    granted_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (nickname, unlock)
+);
 """
 
 
@@ -155,6 +161,42 @@ def op_get(conn: sqlite3.Connection, session_id: str, extraction_id: str) -> dic
     return {"ok": True, "summary": json.loads(row[0])}
 
 
+def op_unlock_grant(conn: sqlite3.Connection, nickname: str, unlocks: list) -> dict:
+    """S3-2：按昵称持久化解锁（跨局生效）。幂等：重复授予不改变已有行。"""
+    nickname = (nickname or "").strip()
+    if not nickname or len(nickname) > 24:
+        return _fail("nickname must be 1..24 chars")
+    if not isinstance(unlocks, list) or any(not isinstance(x, str) or not x for x in unlocks):
+        return _fail("unlocks must be a list of non-empty strings")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        before = int(conn.execute("SELECT COUNT(*) FROM profile_unlocks WHERE nickname = ?", (nickname,)).fetchone()[0])
+        for u in unlocks:
+            conn.execute(
+                "INSERT OR IGNORE INTO profile_unlocks (nickname, unlock) VALUES (?, ?)",
+                (nickname, u),
+            )
+        rows = conn.execute(
+            "SELECT unlock FROM profile_unlocks WHERE nickname = ? ORDER BY unlock", (nickname,)
+        ).fetchall()
+        conn.execute("COMMIT")
+    except Exception as exc:  # noqa: BLE001
+        conn.execute("ROLLBACK")
+        return _fail(f"sqlite error: {exc}")
+    all_unlocks = [str(r[0]) for r in rows]
+    return {"ok": True, "nickname": nickname, "unlocks": all_unlocks, "granted": len(all_unlocks) - before}
+
+
+def op_unlocks(conn: sqlite3.Connection, nickname: str) -> dict:
+    nickname = (nickname or "").strip()
+    if not nickname:
+        return _fail("nickname required")
+    rows = conn.execute(
+        "SELECT unlock FROM profile_unlocks WHERE nickname = ? ORDER BY unlock", (nickname,)
+    ).fetchall()
+    return {"ok": True, "nickname": nickname, "unlocks": [str(r[0]) for r in rows]}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="异常回收局结算持久化旁路")
     parser.add_argument("--db", required=True, help="sqlite 文件路径")
@@ -190,6 +232,10 @@ def main() -> int:
             result = op_count(conn)
         elif op == "get":
             result = op_get(conn, str(request.get("sessionId", "")), str(request.get("extractionId", "")))
+        elif op == "unlock_grant":
+            result = op_unlock_grant(conn, str(request.get("nickname", "")), request.get("unlocks", []))
+        elif op == "unlocks":
+            result = op_unlocks(conn, str(request.get("nickname", "")))
         else:
             result = _fail(f"unknown op: {op}")
     finally:

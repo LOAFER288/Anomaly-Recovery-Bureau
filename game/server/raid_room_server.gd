@@ -73,6 +73,7 @@ var nickname_unlocks: Dictionary = {}
 
 var _rng_net
 var _session_seq: int = 0
+var transport_mode: String = "enet"   # S3-3（ADR-006）：enet（默认，UDP）| ws（WebSocket，供浏览器/Web 导出客户端）
 
 
 func _initialize() -> void:
@@ -98,6 +99,8 @@ func _initialize() -> void:
 			db_path = text.substr(5)
 		elif text.begins_with("--settle-script="):
 			settle_script_path = text.substr(16)
+		elif text.begins_with("--transport="):
+			transport_mode = text.substr(12)
 		elif text.begins_with("--enemy-count="):
 			enemy_count_opt = int(text.substr(14))
 	if db_path == "":
@@ -118,14 +121,27 @@ func _initialize() -> void:
 	sil = SilCore.new()
 	_rng_net = Rng.new(seed_v * 7919 + 17)
 
-	var peer := ENetMultiplayerPeer.new()
-	var err: int = peer.create_server(port, MAX_CLIENTS)
-	if err != OK:
-		print("[SERVER] FATAL create_server err=", err)
-		quit(1)
-		return
+	var transport_peer: MultiplayerPeer
+	if transport_mode == "ws":
+		# S3-3：WebSocket 监听（浏览器/Web 导出客户端无法用 ENet/UDP）。消息层与 ENet 完全一致（send_bytes JSON）。
+		var ws := WebSocketMultiplayerPeer.new()
+		var werr: int = ws.create_server(port)
+		if werr != OK:
+			print("[SERVER] FATAL create_server(ws) err=", werr)
+			quit(1)
+			return
+		transport_peer = ws
+	else:
+		var enet := ENetMultiplayerPeer.new()
+		var err: int = enet.create_server(port, MAX_CLIENTS)
+		if err != OK:
+			print("[SERVER] FATAL create_server err=", err)
+			quit(1)
+			return
+		transport_peer = enet
 	var api: SceneMultiplayer = get_multiplayer() as SceneMultiplayer
-	api.multiplayer_peer = peer
+	api.multiplayer_peer = transport_peer
+	print("[SERVER] TRANSPORT mode=", transport_mode)
 	api.peer_connected.connect(_on_peer_connected)
 	api.peer_disconnected.connect(_on_peer_disconnected)
 	api.peer_packet.connect(_on_peer_packet)
@@ -251,6 +267,16 @@ func _handle_hello(peer_id: int, data: Dictionary) -> void:
 		if not bool(add.get("ok", false)):
 			print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=", str(add.get("reason", "")))
 			return
+		# S3-2：按昵称取跨局解锁（profile_unlocks），battery_pack → 初始电量 100→150。
+		if not nickname.is_empty():
+			var prof: Dictionary = {}
+			for u in _load_profile_unlocks(nickname):
+				prof[str(u)] = true
+			nickname_unlocks[nickname] = prof
+			if prof.has(BAL.UNLOCK_BATTERY_PACK_ID):
+				sim.apply_unlock_battery(sid, BAL.FLASHLIGHT_BATTERY_INIT_UNLOCKED)
+			print("[SERVER] PROFILE nick=", nickname, " unlocks=", prof.keys(),
+				" batteryInit=", float(sim.player_battery.get(sid, _battery_init)))
 		token = _make_token()
 		token_to_session[token] = sid
 		session_info[sid] = {"token": token, "nickname": nickname, "mark": int(add.get("identityMark", 0)), "joined_tick": tick}
@@ -565,7 +591,19 @@ func _settle_extraction(eres: Dictionary, carrying_before: Dictionary) -> void:
 					nickname_unlocks[nick] = {}
 				for u in summary["unlocks"]:
 					nickname_unlocks[nick][str(u)] = true
+				var granted: Dictionary = _run_sidecar({"op": "unlock_grant", "nickname": nick, "unlocks": summary["unlocks"]})
+				print("[SERVER] UNLOCK_GRANT nick=", nick, " unlocks=", summary["unlocks"],
+					" ok=", bool(granted.get("ok", false)), " persisted=", granted.get("unlocks", []))
 		_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+
+
+func _load_profile_unlocks(nick: String) -> Array:
+	# S3-2：从 sqlite profile_unlocks 读取该昵称的已解锁项（跨局生效）；失败时按无解锁处理并打日志。
+	var res: Dictionary = _run_sidecar({"op": "unlocks", "nickname": nick})
+	if not bool(res.get("ok", false)):
+		print("[SERVER] PROFILE_ERROR op=unlocks nick=", nick, " detail=", str(res.get("error", "")))
+		return []
+	return res.get("unlocks", [])
 
 
 func _build_success_summary(sid: String, extraction_id: String, carried: Array, mission_complete: bool) -> Dictionary:
@@ -678,12 +716,17 @@ func _handle_raid_end() -> void:
 
 
 func _run_settle(summary: Dictionary) -> Dictionary:
+	return _run_sidecar({"op": "settle", "summary": summary})
+
+
+func _run_sidecar(request: Dictionary) -> Dictionary:
+	# S3-2：settle.py 通用旁路调用（settle / unlocks / unlock_grant 共用一次进程调用）。
 	_settle_call_count += 1
 	var request_path: String = "%s.req_%d.json" % [db_path, _settle_call_count]
 	var file := FileAccess.open(request_path, FileAccess.WRITE)
 	if file == null:
 		return {"ok": false, "error": "cannot write request file"}
-	file.store_string(JSON.stringify({"op": "settle", "summary": summary}))
+	file.store_string(JSON.stringify(request))
 	file.close()
 	var output: Array = []
 	var args := PackedStringArray([settle_script_path, "--db", db_path, "--json-file", request_path])

@@ -34,7 +34,8 @@ var want_torch: bool = false
 var item_kinds: Array = []
 
 # ---- 网络 ----
-var peer: ENetMultiplayerPeer
+var peer: MultiplayerPeer
+var transport_mode: String = "enet"   # S3-3：enet（默认）| ws（WebSocket）
 var connected: bool = false
 var hello_sent: bool = false
 var want_connected: bool = false
@@ -169,6 +170,8 @@ func _initialize() -> void:
 			max_wall = float(text.substr(11))
 		elif text.begins_with("--torch="):
 			want_torch = text.substr(8) == "1"
+		elif text.begins_with("--transport="):
+			transport_mode = text.substr(12)
 	item_kinds = BAL.ITEM_MASS.keys()
 	item_kinds.sort()
 	var api: MultiplayerAPI = get_multiplayer()
@@ -181,12 +184,23 @@ func _initialize() -> void:
 
 
 func _connect() -> void:
-	peer = ENetMultiplayerPeer.new()
-	var err: int = peer.create_client(host, port)
-	if err != OK:
-		print("[BOT] FATAL create_client err=", err)
-		_finish(1)
-		return
+	if transport_mode == "ws":
+		var ws := WebSocketMultiplayerPeer.new()
+		var url: String = "ws://%s:%d" % [host, port]
+		var werr: int = ws.create_client(url)
+		if werr != OK:
+			print("[BOT] FATAL create_client(ws) err=", werr, " url=", url)
+			_finish(1)
+			return
+		peer = ws
+	else:
+		var enet := ENetMultiplayerPeer.new()
+		var err: int = enet.create_client(host, port)
+		if err != OK:
+			print("[BOT] FATAL create_client err=", err)
+			_finish(1)
+			return
+		peer = enet
 	get_multiplayer().multiplayer_peer = peer
 	connected = false
 	hello_sent = false

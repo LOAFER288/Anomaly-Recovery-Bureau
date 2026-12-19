@@ -28,3 +28,6 @@ Thumbs.db
 
 # WorkBuddy local project memory (not game source)
 .workbuddy/
+
+# 本地未知产物（非工程文件，不入库）
+*.miora

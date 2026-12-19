@@ -211,6 +211,14 @@ func add_player(session_id: String) -> Dictionary:
 	}
 
 
+func apply_unlock_battery(session_id: String, value: float) -> bool:
+	# S3-2：跨局解锁 battery_pack 生效（初始电量上限提高，例如 100→150）。仅对已加入玩家生效。
+	if not world["players"].has(session_id):
+		return false
+	player_battery[session_id] = value
+	return true
+
+
 func remove_player(session_id: String) -> Dictionary:
 	if not world["players"].has(session_id):
 		return {"ok": false, "reason": "invalidState"}

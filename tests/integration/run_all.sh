@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# T6-S2-HARDEN 一键非窗口回归（顺序执行 + 汇总 + 总耗时）。
-# 步骤（顺序）：schema → anomaly → prediction → net → intent_settle → silhouette → visibility → raid_sim
-#   → graybox_e2e → reconnect。任一失败（每步最多重试 2 次，本机偶发 godot exe 启动 ENOENT）→ exit 1。
+# T6-S2-HARDEN 一键非窗口回归 + S3 增量（顺序执行 + 汇总 + 总耗时）。
+# 步骤（顺序）：schema → anomaly → prediction → pred_wall(S3) → net → intent_settle → silhouette → visibility
+#   → raid_sim → unlock_persist(S3) → graybox_e2e → reconnect → ws_transport(S3, 慢项≈2.5min)。任一失败（每步最多重试 2 次，
+#   本机偶发 godot exe 启动 ENOENT）→ exit 1。
 # 嵌套回归：prediction/intent_settle/silhouette/raid_sim 自带"再跑一遍别人"的嵌套回归，本脚本已单独跑过各步，
 #   故对这些步骤传 SKIP_REGRESSION=1 只跑本体，避免重复计时。
 # 不纳入（需桌面显示环境，窗口类）：tests/view_poc/run_view_poc.sh（diag）、run_graybox_client_smoke.sh
@@ -57,15 +58,18 @@ run_step() {
 run_step schema         python "$PROJECT_ROOT/tools/ci/schema_validate.py" --project-root "$PROJECT_ROOT"
 run_step anomaly        bash "$PROJECT_ROOT/tests/integration/run_anomaly_poc.sh"
 SKIP_REGRESSION=1 run_step prediction bash "$PROJECT_ROOT/tests/integration/run_prediction_poc.sh"
+run_step pred_wall      bash "$PROJECT_ROOT/tests/integration/run_prediction_wall_poc.sh"
 run_step net            bash "$PROJECT_ROOT/tests/integration/run_net_poc.sh"
 SKIP_REGRESSION=1 run_step intent_settle bash "$PROJECT_ROOT/tests/integration/run_intent_settle_poc.sh"
 SKIP_REGRESSION=1 run_step silhouette bash "$PROJECT_ROOT/tests/integration/run_silhouette_poc.sh"
 run_step visibility     bash "$PROJECT_ROOT/tests/integration/run_visibility_poc.sh"
 SKIP_REGRESSION=1 run_step raid_sim bash "$PROJECT_ROOT/tests/integration/run_raid_sim_poc.sh"
+run_step unlock_persist bash "$PROJECT_ROOT/tests/integration/run_unlock_persist_poc.sh"
 if [ "$SKIP_E2E" = "1" ]; then
-  echo "[ALL] SKIP e2e（--skip-e2e，慢项 ≈2.5min；reconnect 仍跑）"
+  echo "[ALL] SKIP e2e+ws（--skip-e2e，慢项；reconnect 仍跑）"
 else
   run_step e2e        bash "$PROJECT_ROOT/tests/integration/run_graybox_e2e.sh"
+  run_step ws_transport bash "$PROJECT_ROOT/tests/integration/run_ws_transport_poc.sh"
 fi
 run_step reconnect  bash "$PROJECT_ROOT/tests/integration/run_reconnect_poc.sh"
 

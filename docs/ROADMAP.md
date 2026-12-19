@@ -43,3 +43,11 @@
 | Full Vision | 长期产品形态 | 数百小时重复游玩、健康成长曲线、服务器可持续 |
 
 详细边界见 [docs/concept.md](concept.md) §4。
+
+---
+
+## 当前阶段（2026-12-19 更新）
+
+- 阶段①②③ Sprint1（11 项 PoC）✅ → Sprint2（灰盒可玩单局）✅ → **Sprint3 收尾 ✅**：预测接入（ADR-005）、跨局解锁 `profile_unlocks`（ADR-007）、Web 通道 `--transport=ws` 实测 + 导出模板/Windows/Web 导出（ADR-006）。
+- 下一关卡：**阶段④ 真实试玩 Go/No-Go**（`docs/gdd/graybox-mvp-spec.md` §8，必须由真人参与，是唯一强制请示项）。产品负责人已授权其余事项按最优判断推进。
+- S4 候选：`settle.py` 移出 tick、回声潮二次放大、导出二进制运行时冒烟、浏览器 Web 联机实加载、试玩反馈调平。

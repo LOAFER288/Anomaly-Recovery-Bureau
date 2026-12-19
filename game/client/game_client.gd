@@ -7,9 +7,10 @@
 # 依赖：res://game/shared/{protocol,balance}.gd、res://game/client/{game_hud,remote_interpolator}.gd、
 #   res://game/client/view/lighting_layer.tscn（ArbLightingLayer, layer 10）、ArbGrayboxDraw（class_name, layer 0）。
 # 不引用 server/；HUD 在 CanvasLayer layer=20。
-# 移动表现（本轮决策，见 handoff）：本地玩家 = 权威 state 的自身位置（30Hz 直接跟随 + 相机平滑）；
-#   远端玩家 = remote_interpolator.gd 100ms 插值。prediction.gd 未接入（其和解重建的 world 不含 colliders，
-#   贴墙滑行不能收敛）→ TODO(engineering-lead, S3)：给 prediction.gd 增加 colliders 注入后再接本地预测。
+# 移动表现（S3-1 起，见 ADR-005）：phase=="active" 时本地玩家走 prediction.gd
+#   （ArbStep 同函数推进 + colliders 注入 + 负重移速本地重算；收到 state 按 ackSeq 和解，
+#   my_pos = render_position()（预测位置 + 平滑残差），相机继续 lerp）；prepare/extracting/settled
+#   阶段不预测，reset_to 跟随权威坐标。远端玩家 = remote_interpolator.gd 100ms 插值。
 # CLI（`--` 之后）：--host=127.0.0.1 --port=8920 --nickname=player
 #   [--shot-path=<png> --shot-after=<sec>] [--quit-after=<sec>] [--auto-walk=1]
 extends Node2D
@@ -17,6 +18,7 @@ extends Node2D
 const Protocol = preload("res://game/shared/protocol.gd")
 const BAL = preload("res://game/shared/balance.gd")
 const Interp = preload("res://game/client/remote_interpolator.gd")
+const Pred = preload("res://game/client/prediction.gd")
 const HudScript = preload("res://game/client/game_hud.gd")
 const LightingScene = preload("res://game/client/view/lighting_layer.tscn")
 
@@ -29,6 +31,7 @@ const NOISE_NAMES: Dictionary = {
 # ---- CLI ----
 var host: String = "127.0.0.1"
 var port: int = 8920
+var transport_mode: String = "enet"
 var nickname: String = "player"
 var shot_path: String = ""
 var shot_after: float = -1.0
@@ -37,7 +40,7 @@ var auto_walk: bool = false
 var connect_wait: float = 15.0
 
 # ---- 网络/会话 ----
-var peer: ENetMultiplayerPeer
+var peer: MultiplayerPeer
 var connected: bool = false
 var hello_sent: bool = false
 var retry_clock: float = 0.0
@@ -72,6 +75,14 @@ var captions: Array = []
 var interps: Dictionary = {}
 var remote_last_seen: Dictionary = {}
 
+# ---- 本地预测（S3-1）----
+var pred = null
+var _pred_accum: float = 0.0
+var pred_mode: String = ""
+var pred_smooth: int = 0
+var pred_hard: int = 0
+var pred_max_diff: float = 0.0
+
 # ---- 节点 ----
 var graybox: ArbGrayboxDraw
 var lighting: ArbLightingLayer
@@ -101,6 +112,8 @@ func _ready() -> void:
 			quit_after = float(text.substr(13))
 		elif text.begins_with("--auto-walk="):
 			auto_walk = text.substr(12) == "1"
+		elif text.begins_with("--transport="):
+			transport_mode = text.substr(12)
 	# 节点：灰盒绘制（layer 0）→ 光照层（layer 10）→ HUD（layer 20）→ 相机
 	graybox = ArbGrayboxDraw.new()
 	add_child(graybox)
@@ -126,12 +139,24 @@ func _ready() -> void:
 
 
 func _connect() -> void:
-	peer = ENetMultiplayerPeer.new()
-	var err: int = peer.create_client(host, port)
-	if err != OK:
-		print("[CLIENT] FATAL create_client err=", err)
-		_quit(1)
-		return
+	# S3-3：enet（默认）或 ws（WebSocket，Web 导出/浏览器走此传输；端口仍为 --port）
+	if transport_mode == "ws":
+		var ws := WebSocketMultiplayerPeer.new()
+		var url: String = "ws://%s:%d" % [host, port]
+		var werr: int = ws.create_client(url)
+		if werr != OK:
+			print("[CLIENT] FATAL create_client(ws) err=", werr, " url=", url)
+			_quit(1)
+			return
+		peer = ws
+	else:
+		var enet := ENetMultiplayerPeer.new()
+		var err: int = enet.create_client(host, port)
+		if err != OK:
+			print("[CLIENT] FATAL create_client err=", err)
+			_quit(1)
+			return
+		peer = enet
 	get_multiplayer().multiplayer_peer = peer
 	connected = false
 	hello_sent = false
@@ -194,11 +219,15 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 		battery_init = float(data.get("batteryInit", BAL.FLASHLIGHT_BATTERY_INIT))
 		battery = battery_init
 		rejoin_token = str(data.get("rejoinToken", ""))
+		pred = Pred.new(session_id, spawn.x, spawn.y, 1)
+		_pred_accum = 0.0
 		print("[CLIENT] WELCOME session=", session_id, " mark=", int(data.get("identityMark", 0)),
 			" seed=", room_seed_v, " spawn=(%.1f,%.1f)" % [spawn.x, spawn.y], " batteryInit=", battery_init)
 	elif t == Protocol.MSG_ROOM_STATIC:
 		room_static = data
 		static_ready = true
+		if pred != null:
+			pred.set_colliders(room_static.get("colliders", []))
 		lighting.configure({
 			"rooms": room_static.get("rooms", []),
 			"walls": room_static.get("walls", []),
@@ -237,7 +266,23 @@ func _on_state(data: Dictionary) -> void:
 	var players: Dictionary = data.get("players", {})
 	var me: Dictionary = players.get(session_id, {})
 	if not me.is_empty():
-		my_pos = Vector2(float(me.get("x", my_pos.x)), float(me.get("y", my_pos.y)))
+		if pred != null:
+			# S3-1：active 阶段按 ackSeq 回滚重放（带 colliders）；其余阶段跟随权威。
+			var ack: int = int(data.get("ackSeq", -1))
+			if phase == "active":
+				var rres: Dictionary = pred.on_authority(server_tick, players, ack)
+				pred_mode = str(rres.get("mode", ""))
+				if pred_mode == "hard":
+					pred_hard += 1
+				elif pred_mode == "smooth":
+					pred_smooth += 1
+				pred_max_diff = maxf(pred_max_diff, float(rres.get("diff", 0.0)))
+				my_pos = pred.render_position()
+			else:
+				pred.reset_to(float(me.get("x", my_pos.x)), float(me.get("y", my_pos.y)), ack)
+				my_pos = pred.local_position()
+		else:
+			my_pos = Vector2(float(me.get("x", my_pos.x)), float(me.get("y", my_pos.y)))
 		my_pos_valid = true
 		carrying = me.get("carrying", [])
 		if not bool(me.get("flashlightOn", false)) and torch_on and battery <= 0.0:
@@ -293,6 +338,8 @@ func _process(delta: float) -> void:
 		return
 	if static_ready and my_pos_valid:
 		cam_pos = cam_pos.lerp(my_pos, clampf(delta * 14.0, 0.0, 1.0))
+		if pred != null and phase == "active":
+			pred.decay_visual_offset()
 		camera.position = cam_pos
 		var vs: Vector2 = get_viewport_rect().size
 		lighting.set_view(camera.position, vs / camera.zoom)
@@ -418,10 +465,18 @@ func _build_hud_model() -> Dictionary:
 func _physics_process(delta: float) -> void:
 	if not connected or not hello_sent or session_id == "" or not static_ready:
 		return
+	const TICK_DT_C: float = 1.0 / float(Protocol.TICK_RATE)
 	if torch_on:
 		battery = maxf(0.0, battery - BAL.FLASHLIGHT_DRAIN_PER_S * delta)
 		if battery <= 0.0:
 			torch_on = false
+	# S3-1：输入与预测统一按服务端 30Hz 节拍产出（原 60Hz 每帧发送会与 30Hz 步长失配）。
+	_pred_accum += delta
+	if _pred_accum < TICK_DT_C:
+		return
+	_pred_accum -= TICK_DT_C
+	if _pred_accum > TICK_DT_C:
+		_pred_accum = 0.0
 	var mv: Vector2 = _read_move()
 	var aim: Vector2 = _read_aim()
 	input_seq += 1
@@ -430,6 +485,9 @@ func _physics_process(delta: float) -> void:
 		input_seq, maxi(server_tick, 0), mv.x, mv.y, aim.x, aim.y, flags
 	)
 	_send_json(msg)
+	if pred != null and phase == "active":
+		pred.apply_input(msg)
+		my_pos = pred.render_position()
 	# 撤离区 + 窗口开启 → 周期 0.5s（≤2Hz）请求 extract（服务端权威校验登载协议）
 	if bool(mission.get("extractionOpen", false)) and _in_extraction(my_pos) and elapsed - last_extract_at >= 0.5:
 		last_extract_at = elapsed

@@ -99,3 +99,19 @@
 **灰盒已知简化/未验证**：Δ1–Δ22（无门/toggleLight/无敌意共鸣/单只敌人/无双人运输）；真实玩家试玩（阶段④ Go/No-Go）未做；GPU 光照分项耗时未测；`prediction.gd` 未接入正式客户端（本地用权威位置 30Hz + 相机平滑，远端 100ms 插值）；CI/GitHub runner 未实跑；4 人满员长时稳定性、真人键鼠手感未验证；`--battery-init`/解锁跨局账号持久化未接存储（仅进程内 + 结算返回 unlocks）；`settle.py` 同步调用仍在 tick 内。
 
 **总回归入口**：`bash tests/integration/run_all.sh`（10 步，≈246s；`--skip-e2e` ≈97s）；`bash tests/integration/run_gdunit4.sh`（16 条单测）；窗口类：`tests/view_poc/run_view_poc.sh all`（53 条）、`tests/integration/run_graybox_client_smoke.sh`（需显示环境）。
+
+---
+
+## Sprint3：预测接入 + 跨局成长 + Web 通道与导出（收尾，2026-12-19）
+
+> 依据：产品负责人授权（除真人试玩外不再逐项请示，按最优判断推进）。决策：ADR-005 / ADR-006 / ADR-007。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S3-1 | 本地预测接入客户端（colliders 注入 + 负重移速本地重算 + 30Hz 输入节拍 + reset_to） | ✅ | `run_prediction_wall_poc.sh` **20/20 PASS**（900 tick 撞墙 diff=0.00000 / hard=0 / 不穿墙 / 延迟上界 12.05≤12.48u；对照组穿墙 172u；speed_mult_for 与服务端一致） |
+| S3-2 | 跨局解锁持久化（`profile_unlocks` + `unlock_grant`/`unlocks` ops + 加入时生效） | ✅ | `run_unlock_persist_poc.sh` **PASS**（ops 12/12；真服务端 vet=150 / rookie=100）；e2e 日志 `UNLOCK_GRANT ... persisted=["battery_pack"]` |
+| S3-3 | D2' Web 通道 PoC（`--transport=ws`：server/client/bot/探针）+ 导出模板安装 + Windows/Web 导出 | ✅ | `run_ws_transport_poc.sh` **PASS**（WS 机器人完整结算局 total=40 + 解锁落库）；模板 4.8.stable 已装；`build/windows/*.exe` 104.9MB、`build/web/*` 导出 exit 0（未做运行时/浏览器加载验证） |
+| S3-4 | 回归/CI 接入 + 文档同步（DECISIONS/README/ENGINE-REF/ROADMAP/TASKS） | ✅ | `run_all.sh` **13 步 408s 全绿**（主理人实跑：pred_wall 2s / unlock_persist 7s / e2e 159s / ws_transport 142s / reconnect 38s）；`ci.yml` 增 3 步；文档同步 |
+| S3-5 | 遗留（S4 候选） | ⏳ | `settle.py` 移出 tick（旁路线程化）；回声潮对异常内部噪声二次放大；导出二进制运行时冒烟 + 浏览器 Web 联机实加载；真人试玩（阶段④ Go/No-Go，唯一必须由产品负责人/真人参与项） |
+
+**Sprint3 总回归入口**：`bash tests/integration/run_all.sh`（13 步；`--skip-e2e` 跳过 e2e+ws 两个慢项）。

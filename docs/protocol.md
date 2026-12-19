@@ -11,7 +11,7 @@
 
 ## 1. 传输与连接
 
-- 传输层：Godot 高层多人 API。PC 端用 `ENetMultiplayerPeer`（UDP），单 UDP 端口（起点 8910，可配置）；同一进程内用逻辑房间承载多个 1–4 人小队。**ENet 不支持浏览器**，若 D2 要求 Web 通道则增加 `WebSocketMultiplayerPeer`（4.8 类参考已确认 `create_server` / `create_client`），走 wss + Caddy。
+- 传输层：Godot 高层多人 API，**同一消息层、可切传输**（S3-3 / ADR-006 实测）。默认 `ENetMultiplayerPeer`（UDP，单端口，起点 8920）；`--transport=ws` 时改用 `WebSocketMultiplayerPeer`（`create_server(port)` / `create_client("ws://host:port")`），服务端/客户端/机器人/探针同一开关，端口号不变、payload 字节不变、`PROTOCOL_VERSION=2` 不变。ENet 与 WS 共用同一端口号但不能混连。浏览器端联机走 ws 通道（部署时对外建议 wss + 反代）；Web 导出已 exit 0，但浏览器内实加载未验证。
 - 服务端 peer ID 恒为 **1**；客户端 peer ID 由 Godot 分配（随机正整数）。业务身份用服务端签发的 `sessionId`，peer→session 映射只在服务端维护；重连后 peer ID 变化而 `sessionId` 不变。
 - 客户端只发**输入**与**意图**，所有结果由服务端计算后下发。客户端永不发送位置绝对值、伤害、奖励、物品属性。
 - 版本：**协议版本 2**（Sprint2 灰盒增量，见 DECISIONS ADR-003：新增 `drop`/`speak` 意图、`NOISE_KINDS` 扩为 9 类（含 voice）、结算 `unlocks`、`roomStatic` 扩展几何字段、`mission.id/countdown` 语义、对外灯 kind 仅 3 类）。握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。

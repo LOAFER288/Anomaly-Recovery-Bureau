@@ -413,3 +413,12 @@ SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
 - CI 变更未在 GitHub runner 上实跑（本地只做了 YAML 结构查看 + 各命令在本机等价执行）；`addons/gdUnit4` vendor 后 `--editor --quit` 正常（class 缓存新增 205 条 gdUnit4 类）。
 
 **本机环境注记**：git-bash 直接 exec `Godot_v4.8-stable_win64_console.exe` 偶发（可连续多次）`No such file or directory`(rc=127)，而同一时刻 `cmd //c "<exe> --version"` 或一个 `exec "<exe>" "$@"` 的 bash shim 可成功；本轮回归用 `GODOT_BIN=<shim>` 跑（脚本均 `${GODOT_BIN:-…}` 可覆盖），三个 e2e/smoke runner 另有内置 3 次启动重试。CI（Linux）无此问题。
+
+## §12 Sprint3 实测记录（2026-12-19）
+
+- **K11 导出模板**：官方 `Godot_v4.8-stable_export_templates.tpz`（1,351,038,273 B，36 条目，`templates/version.txt`=`4.8.stable`）解压后复制到 `%APPDATA%/Godot/export_templates/4.8.stable/`（2.0GB）即可被编辑器识别；模板含 `windows_{debug,release}_{x86_64,x86_32,arm64}.exe`、`web_debug.zip`/`web_release.zip`/`web_nothreads_*.zip`/`web_dlink_*.zip` 等。
+- **K12 headless 导出**：`godot --headless --path . --export-release "<preset>" <输出路径>` 可用（Windows 输出单文件 exe，`embed_pck=true`；Web 输出 html/js/wasm/pck 五件套）。`export_presets.cfg` 的 `exclude_filter` 生效（测试/文档/工具/addons 未进 pck：Web pck 仅 361KB）。导出日志含 `[ DONE ] savepack`，exit 0。
+- **K13 WebSocketMultiplayerPeer**：`create_server(port)` / `create_client("ws://host:port")` 产生的 peer 可直接赋给 `SceneMultiplayer.multiplayer_peer`，`peer_packet`/`send_bytes(…, 1, TRANSFER_MODE_RELIABLE, 0)` 与 ENet 行为一致（4.8 实测：探针收 welcome、bot 跑完 4214 states 完整结算局）。端口号与 ENet 共用同一数值但协议不同，不能混连。
+- **K14 SceneMultiplayer（脱离场景树脚本）**：自定义 `SceneMultiplayer.new()` 必须 `set_root_path(NodePath("/root"))` 后 `poll()`，否则 `peer_packet` 触发 "Multiplayer root was not initialized" 错误。测试探针 `tests/integration/unlock_join_probe.gd` 已按此写。
+- **K15 预测与物理步长**：`project.godot` `physics_ticks_per_second=30` 已与 `Protocol.TICK_RATE=30` 一致；预测用 3 tick 延迟 + 900 tick 贴墙，diff=0.00000、hard=0；预测与权威位置差上限 = `PLAYER_SPEED×FLOAT_SPEED_MULT×LATENCY×dt`（12.48u），实测 12.05u。
+- **未实测**：导出 exe 运行时启动、Web 构建在浏览器内加载并联机、GPU 分项耗时。

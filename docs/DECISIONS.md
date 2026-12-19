@@ -116,3 +116,33 @@
 - **总回归**：`tests/integration/run_all.sh`（10 步，全量 ≈246s；`--skip-e2e` ≈97s）。主理人独立复跑：`[ALL] RESULT PASS (all steps green)`，246s。
 - **本机注记**：git-bash 直启 Godot console exe 偶发 `rc=127`；脚本支持 `GODOT_BIN=<shim>` 覆盖（`/tmp/godot_shim.sh`: `exec "<exe>" "$@"`）。
 - **未验证**：GitHub Actions runner、4 人满员长时稳定性、真人键鼠手感、GPU 性能剖析。
+
+### ADR-005：S3-1 本地预测正式接入客户端（colliders 注入 + 负重移速本地重算）
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint3）
+- **问题**：Sprint2 客户端本地玩家直接跟随权威坐标（30Hz 跳点 + 相机平滑），原因是 `prediction.gd` 和解时重建的 world 没有 colliders，贴墙滑行无法收敛。
+- **决策**：`prediction.gd::set_colliders(roomStatic.colliders)` 注入同一份 AABB 几何（16u 墙厚）；`on_authority` 重建 base world 时带上 colliders、`carrying/healthBand/flashlightOn`，按 `ackSeq` 丢弃已确认输入并重放未确认输入；负重移速用 `ArbBalance` 常量 `speed_mult_for()` 本地重算（与服务端 `_update_carry_modifiers` 同式，省略浮石静置光环，由和解吸收差异）。
+- **客户端节拍**：`game_client.gd` 输入与预测统一按 30Hz（`Protocol.TICK_RATE`）产出（原 60Hz 每帧发送与 30Hz 步长失配）；仅 `phase=="active"` 预测，`prepare/extracting/settled` 用 `reset_to()` 跟随权威并清残差；`my_pos = render_position()`（预测 + 平滑残差），相机 lerp 与 `ArbLightingLayer.set_view` 不变。
+- **证据**：`tests/integration/run_prediction_wall_poc.sh` → **20/20 PASS**：900 tick 撞墙/滑行/换向 + 3 tick 延迟，逐 tick diff=0.00000、hard=0、预测-权威差 ≤ 12.05u（延迟上界 12.48u）、权威与预测全程不穿墙；对照组（无 colliders）穿墙 172u 证明碰撞分支被触发；`speed_mult_for` 与服务端 `speedMult` 逐值一致（8kg=0.72、持石=1.2、倒地=0）。
+- **未验证**：真人键鼠手感（本地预测体感；输入采样 30Hz 是否可接受待试玩）、远端插值无改动。
+
+### ADR-006：D2' 定案（Web 通道可行）——`--transport=ws` + 导出模板安装 + 导出实测
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint3；产品负责人确认 D2' 按"先做 Web 通道专项 PoC"推进）
+- **D2' 结论**：**Web 通道可行，保留双传输**。`raid_room_server.gd` / `game_client.gd` / `game_bot.gd` / 探针新增 `--transport=enet|ws`（默认 enet）；ws 走 `WebSocketMultiplayerPeer.create_server(port)` / `create_client("ws://host:port")`，消息层完全不变（`send_bytes` JSON、逐客户端 payload、同端口号），`PROTOCOL_VERSION = 2` 不变。
+- **证据**：`tests/integration/run_ws_transport_poc.sh` → **PASS**：`[SERVER] TRANSPORT mode=ws`；WS 探针收到 `WELCOME`；WS 机器人（`--transport=ws --role=A`）完整打完一局并 `SETTLE total=40 unlocks=["battery_pack"]`、`UNLOCK_GRANT persisted`，exit 0、settledEvents=1。
+- **导出模板**：Godot 4.8 stable 官方 `Godot_v4.8-stable_export_templates.tpz`（1.35GB，36 文件，`version.txt=4.8.stable`）已安装到 `%APPDATA%/Godot/export_templates/4.8.stable/`（约 2.0GB；含 `windows_*`、`web_*`（含 `web_nothreads_*`）等）。仓库新增 `export_presets.cfg`（Windows Desktop + Web，排除 `tests/ docs/ tools/ addons/ *.md design/ production/`；`build/` 仍 gitignore）。
+- **导出实测**（headless `--export-release`，2026-12-19）：
+  - Windows Desktop → `build/windows/AnomalyRecoveryBureau.exe`（单文件 104,905,944 B，embed pck）exit 0。
+  - Web → `build/web/index.html` + `index.wasm`（32,012,415 B）+ `index.pck`（361,160 B）+ `index.js`，exit 0。
+- **未验证**：导出后的 Windows exe 未做运行时冒烟、Web 构建未在浏览器中实加载联机（浏览器连接 `ws://` 服务端的行为未实测）；Web 版需在 HTTPS 页面下用 `wss://` 或反代，本次未做部署层验证。
+
+### ADR-007：S3-2 跨局解锁持久化（`profile_unlocks`）+ 产品负责人批量拍板
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint3）
+- **问题**：Sprint2 的 `nickname_unlocks` 仅在进程内记录，从未在加入时生效；`settle.py` 也无跨局档案表。
+- **决策**：`settle.py` 新增 `profile_unlocks(nickname, unlock, granted_at, PK(nickname, unlock))` 表与 `unlock_grant` / `unlocks` 两个 op（幂等 `INSERT OR IGNORE`、昵称 1–24 字符校验）；服务端加入新玩家时读 `unlocks`，含 `battery_pack` → `sim.apply_unlock_battery(sid, FLASHLIGHT_BATTERY_INIT_UNLOCKED=150)`；成功撤离并把 `unlocks` 写入账本后调 `unlock_grant` 落库。旁路调用统一为 `_run_sidecar(request)`。
+- **证据**：`tests/integration/run_unlock_persist_poc.sh` → **PASS**：`unlock_ops_check.py` 12/12；真服务端 + 登录探针：预置 `vet` → `PROFILE nick=vet unlocks=["battery_pack"] batteryInit=150.0`、`WELCOME ... batteryInit=150`；`rookie` → `batteryInit=100`；灰盒 e2e 日志出现 `UNLOCK_GRANT nick=botA unlocks=["battery_pack"] ok=true persisted=["battery_pack"]`。
+- **产品负责人批量拍板（2026-12-19 消息："你说的这些我都确定"；并授权除真人试玩外不再逐项请示）**：D2' 做 Web 通道专项 PoC（→ 已做，结论见 ADR-006）；D5 队伍 1–4 人（沿用）；D6 死亡仅损失本局收益；D7 严格零 jump scare；D8 游戏内语音暂不做，用文本/预设喊话（`speak`）；D9 冷青灰基调 + 可访问性 Standard；安装导出模板并启动 Sprint3。后续普通技术/设计决策由主理人与专家团自决并记 ADR，仅在真实试玩/外部凭据/不可逆操作等场景请示。
+- **全量回归**：`bash tests/integration/run_all.sh` → **13 步 408s 全绿**（schema/anomaly/prediction/pred_wall/net/intent_settle/silhouette/visibility/raid_sim/unlock_persist/e2e/ws_transport/reconnect）。
+- **未验证/遗留**：`settle.py` 仍在 tick 内同步调用（S4 候选：旁路线程化）；回声潮对异常内部噪声的二次放大未做；导出后二进制运行时冒烟未做。

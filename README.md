@@ -13,8 +13,10 @@
 - **异常**：4 个异常物品——回声罐（录音回放诱敌）、噤声偶（静音罩+延迟爆音）、镜苔（被照投射假光源诱敌）、浮石（负重减半+提速+共振噪声）；2 个环境异常——连锁停电（窗口开启首跳闸，沿房间图 12s/房蔓延）、回声潮（噪声累积 N≥100 触发 30s 重播）。
 - **敌意实体「听伥」**：1 只；听觉/视觉/诱饵优先级驱动 `idle→patrol→investigate→chase→search`；2 击倒地；队友 2m 内持续 3s 救起。
 - **有限信息**：L0/L1/L2 三档是**服务端数据授权**（L0 实体根本不下发）；手电 4 档耗电；负重移速公式；3 槽 10kg。
-- **结算**：带出异常价值 + 任务奖励（`m_recover2:<targetCategory>`，带出 ≥2 件且含目标类别）+ 一次性解锁 `battery_pack`；幂等键 `(sessionId, extractionId)` 写入 SQLite 旁路。
+- **结算**：带出异常价值 + 任务奖励（`m_recover2:<targetCategory>`，带出 ≥2 件且含目标类别）+ 一次性解锁 `battery_pack`；幂等键 `(sessionId, extractionId)` 写入 SQLite 旁路。**跨局解锁（S3-2）**：`profile_unlocks` 表按昵称持久化，再进局时 `battery_pack` 生效（初始电量 100→150）。
 - **断线重连**：30s 宽限 + `rejoinToken`（测试用 `--rejoin-grace` 可调）。
+- **本地预测（S3-1）**：`active` 阶段本地玩家走 `prediction.gd`（同一 `ArbStep` + colliders + 负重移速本地重算，30Hz 输入节拍，按 `ackSeq` 和解）；远端仍 100ms 插值。
+- **双传输（S3-3 / D2'）**：服务端/客户端/bot 支持 `--transport=enet`（默认，UDP）或 `--transport=ws`（WebSocket，浏览器/Web 导出通道）；消息层完全相同。已实测 `--export-release` 导出 Windows 单文件 exe 与 Web 构建（`build/` 不入库）。
 
 ## 快速导航
 
@@ -47,6 +49,7 @@
 godot --headless --path . -s res://game/server/raid_room_server.gd -- --port=8920 --seed=7
 #   快速体验可加： --window-open=30 --window-close=180 --enemy-count=1
 #   其他调试参数：--rejoin-grace=30 --force-blackout=<roomIndex> --battery-init=150 --tick-limit=0 --db=<sqlite 路径>
+#   传输通道：--transport=enet（默认）| --transport=ws（WebSocket：客户端/机器人同样加 --transport=ws）
 
 # 终端 2..5：窗口客户端（每个玩家一个，最多 4 人）
 godot --path . res://game/client/game_client.tscn -- --host=127.0.0.1 --port=8920 --nickname=me
@@ -74,8 +77,11 @@ HUD（最小）：相位/任务/倒计时、队友模糊状态、自身电量与
 ## 测试与证据
 
 ```bash
-# 总回归（10 步，≈4 分钟；不含需显示环境的窗口类）
-bash tests/integration/run_all.sh            # --skip-e2e ≈97s
+# 总回归（13 步，≈8 分钟；不含需显示环境的窗口类）
+bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws 两个慢项
+# 导出（需已安装 4.8.stable 导出模板；产物在 build/，不入库）
+godot --headless --path . --export-release "Windows Desktop" build/windows/AnomalyRecoveryBureau.exe
+godot --headless --path . --export-release "Web" build/web/index.html
 # gdUnit4 单元测试（tests/unit 3 套件 16 条）
 bash tests/integration/run_gdunit4.sh
 # 窗口类（需桌面显示环境）
@@ -121,10 +127,11 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 
 - **真实玩家试玩未做**（阶段④ Go/No-Go 的核心问题）：`docs/gdd/graybox-mvp-spec.md` §8 的 10 人试玩脚本待执行。
 - 灰盒简化：无门/无 toggleLight/无普通物资/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议（Δ1–Δ22 见 spec §10.2）。
-- 正式客户端**未接入 `prediction.gd`**（本地跟权威 30Hz + 相机平滑，远端 100ms 插值）；Sprint3 需先给 prediction 加 colliders 注入。
-- 解锁/`battery_pack` 跨局账号持久化未接存储（仅结算回传 + 进程内）；`settle.py` 同步调用仍在 tick 内。
-- 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测；CO-OP 真人键鼠手感未验证。
-- Web 分发（D2'）未定：ENet 走 UDP，浏览器不可直连；公开试玩前需拍板。
+- 本地预测已接入（S3-1），但真人键鼠手感未验证；`settle.py` 仍同步调用在 tick 内（S4 候选）；回声潮对异常内部噪声的二次放大未做（S4 候选）。
+- 导出模板已安装、Windows/Web 导出均 exit 0，但**导出后的 exe 未做运行时冒烟、Web 构建未在浏览器内实加载联机**（S4 候选）。
+- 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
+- Web 通道（D2'）已在传输层用 `--transport=ws` 实测通过（含 bot 完整结算局）；浏览器端仍需 HTTPS/wss 部署层验证。
+- 产品负责人已授权（2026-12-19）：除真人试玩外，后续普通技术/设计决策由主理人按最优判断推进，不再逐项请示。
 
 ## 版本控制
 
