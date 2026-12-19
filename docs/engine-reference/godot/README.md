@@ -143,3 +143,33 @@ K1/K2 双同步器（预期 FAIL）：bash tests/integration/run_visibility_poc.
 回退方案（预期 PASS）：    bash tests/integration/run_visibility_poc.sh fallback
 ```
 服务端/客户端脚本也可分别手工运行；`--fallback` 必须同时传给服务端与客户端。
+
+---
+
+## 5. 预测 / 和解 / 插值实测记录（T5-S1-PRED，2026-12-19）
+
+**文件**：`game/client/prediction.gd`、`game/client/remote_interpolator.gd`、
+`game/client/prediction_client.gd`、`tests/integration/run_prediction_poc.sh`；
+复用 `game/server/raid_server.gd`（state payload 增加 `ackSeq` 与 `angle`，welcome 增加 `spawnX/spawnY`）。
+
+**实测结论（[本机实测]）**：
+- 30Hz 固定 tick 用 `SceneTree._physics_process` 可行：`project.godot` 设 30，服务端日志
+  `[SERVER] PHYSICS delta=0.03333 expected=0.03333`，135 tick 约 4.5 秒。
+- 同输入序列两次调用同一 `ArbStep.step` 路径的预测结果逐点一致：`DETERMINISM PASS`。
+- 人为延迟 3 tick 处理权威快照 + 注入 10 单位预测误差：正常路径 `diff=0.0000 mode=smooth`
+  134 次；注入误差下一次 `diff=10.0000 mode=hard` 被拉回；输入停止后 `pending=0`、
+  `final_pred_vs_auth=0.00000`（阈值 0.05）。
+- 远端插值（100ms 缓冲）：客户端 `_process` 高频采样得到严格中间值
+  `strict_between=220/213`、`out_of_range=0`、相邻 tick 最大位移 `2.0000`（等于远端速度，
+  无跳变）。headless 下 `_process` 帧率远高于 30Hz，足够产生非 0/1 的 lerp alpha。
+- `Time.get_ticks_msec()` 在 headless 可用，用于插值缓冲的到达时间戳。
+- 回归：`run_net_poc.sh` 仍 PASS；`schema_validate.py` 51/51 PASS；预测客户端无服务端时 exit 1。
+
+**复现命令**：
+```
+SKIP_REGRESSION=1 bash tests/integration/run_prediction_poc.sh   # 仅预测 PoC
+bash tests/integration/run_prediction_poc.sh                     # 含 net PoC + schema 回归
+```
+
+**仍未验证**：真实网络抖动/丢包下的预测表现；输入重发窗口；预测回滚时的 RNG 状态同步
+（当前 step 移动阶段不消费 rng）；渲染帧率的真实视觉平滑（headless 无显示）。

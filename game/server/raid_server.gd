@@ -37,6 +37,7 @@ var session_order: Array = []
 var next_session_index: int = 0
 var input_buffers: Dictionary = {}
 var last_seq: Dictionary = {}
+var last_processed_seq: Dictionary = {}
 var tick: int = 0
 var _delta_logged: bool = false
 
@@ -72,10 +73,12 @@ func _on_peer_connected(peer_id: int) -> void:
 	world["players"][sid] = player
 	input_buffers[sid] = []
 	last_seq[sid] = -1
+	last_processed_seq[sid] = -1
 	print("[SERVER] PEER_CONNECTED peer=", peer_id, " session=", sid, " spawn=(%.1f,%.1f)" % [spawn.x, spawn.y])
 	_send_json(peer_id, {
 		"t": "welcome", "sessionId": sid, "tickRate": ArbProtocol.TICK_RATE,
 		"protocolVersion": ArbProtocol.PROTOCOL_VERSION,
+		"spawnX": spawn.x, "spawnY": spawn.y,
 	}, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
 
 
@@ -90,6 +93,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	world["players"].erase(sid)
 	input_buffers.erase(sid)
 	last_seq.erase(sid)
+	last_processed_seq.erase(sid)
 
 
 func _on_peer_packet(peer_id: int, bytes: PackedByteArray) -> void:
@@ -146,7 +150,9 @@ func _physics_process(delta: float) -> bool:
 	for sid in session_order:
 		var buf: Array = input_buffers.get(sid, [])
 		if buf.size() > 0:
-			inputs[sid] = buf.pop_front()
+			var consumed: Dictionary = buf.pop_front()
+			last_processed_seq[sid] = int(consumed.get("seq", -1))
+			inputs[sid] = consumed
 	# 阶段 1 移动由共享 ArbStep.step 实现；阶段 2-5 为 TODO hook（见 step.gd）。
 	world = ArbStep.step(world, inputs, ArbProtocol.FIXED_DT, rng)
 	var wall_on: bool = tick >= WALL_PHASE_START and tick <= WALL_PHASE_END
@@ -176,8 +182,11 @@ func _broadcast_states(walls: Array) -> void:
 			if band == ArbProtocol.BAND_HIDDEN:
 				continue  # band=0：不进入该 peer 的 payload，不发送任何该实体字段。
 			visible_players[other_sid] = _fields_for_band(entity, band, other_sid)
-		_send_json(peer_id, {"t": ArbProtocol.MSG_STATE, "tick": tick, "players": visible_players},
-			MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+		_send_json(peer_id, {
+			"t": ArbProtocol.MSG_STATE, "tick": tick,
+			"ackSeq": int(last_processed_seq.get(sid, -1)),
+			"players": visible_players,
+		}, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
 
 
 func _observer_from_player(player: Dictionary) -> Dictionary:
@@ -213,6 +222,7 @@ func _fields_for_band(entity: Dictionary, band: int, session_id: String) -> Dict
 		out["flashlightOn"] = bool(entity.get("flashlightOn", false))
 		out["alertBand"] = 0
 		out["carrying"] = entity.get("carrying", [])
+		out["angle"] = float(entity.get("angle", 0.0))
 	return out
 
 
