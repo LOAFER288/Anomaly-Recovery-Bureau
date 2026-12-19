@@ -212,7 +212,7 @@ Godot 4.8 stable 实测（1 headless 服务端 + 2 headless 客户端，真实 E
 ```
 
 - `SignalBus` 是一个由 Simulation 持有的 `RefCounted` 对象（非 autoload，避免客户端误用），接口 `push(sig)` / `flush(ctx)`；`Signal` 为纯 Dictionary：`{type, origin, position, intensity, tick}`，类型如 `noise`、`lightChange`、`powerOff`、`itemMoved`、`playerPanic`、`doorState`。
-- 每 tick `flush()` 按固定顺序处理：环境 → 异常规则 → AI → 交互/任务；新产生的 Signal 进入下一层队列并带 `depth+1`，**`maxCascadeDepth` 起点 64**，超限截断并告警，防无限递归。
+- 每 tick `flush()` 按固定顺序处理：环境 → 异常规则 → AI → 交互/任务；新产生的 Signal 进入下一层队列并带 `depth+1`，**`maxCascadeDepth` 起点 8**（Sprint1 实测 PoC 已按 8 验证级联被截断、无无限递归；每 tick 信号上限 64，见 `game/shared/anomaly/anomaly_constants.gd`），超限截断并告警，防无限递归。
 - 异常定义放在 `game/shared/anomaly/definitions/*.json`（触发条件、效果、可观察线索、冷却、组合规则），服务端加载；新增异常不改引擎代码。定义是 `Resource`/Dictionary，但**不进网络复制字段**。
 - AI 感知读取 SignalQueue 快照，可导出 `dump_snapshot()` 供无 GUI 调试与单测断言。
 - 固定 tick 顺序：输入 → 环境 → 异常 → AI → 交互/任务 → 可见性 → 广播；顺序固定才有确定性与可复现种子。

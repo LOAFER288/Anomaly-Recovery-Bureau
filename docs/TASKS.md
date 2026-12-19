@@ -45,7 +45,7 @@
 | S1-6 | 移动预测 + 和解 + 远端插值最小实现 | engineering-lead | ✅ | 实测 PASS：确定性自检、注入 10 单位误差后 hard 和解拉回（final diff=0.00000）、远端 100ms 插值 strict_between=220/615 无越界；net 回归 + schema 51/51；`run_prediction_poc.sh` exit 0（`prediction.gd`/`remote_interpolator.gd`/`prediction_client.gd`） |
 | S1-7 | **可见性裁剪 PoC（B 路线最大风险）** | engineering-lead | ✅ | **结论：双同步器 FAIL（band=1 泄露 L2 字段）、逐客户端 send_bytes PASS（四断言全过，两客户端复现）**；主理人已独立复跑确认；决策 ADR-001 改用逐客户端 payload（提交 3419b5b） |
 | S1-8 | 光照遮罩 SubViewport + LightOccluder2D 可见多边形 PoC | engineering-lead + art-director | ⬜ | 视觉截图 + 分项计时（目标值，不承诺） |
-| S1-9 | 异常规则引擎 PoC（数据驱动 + SignalBus + 2 异常） | engineering-lead | ⬜ | gdUnit4 规则快照 + 连锁深度限制测试 |
+| S1-9 | 异常规则引擎 PoC（数据驱动 + SignalBus + 2 异常） | engineering-lead | ✅ | 28/28 断言 PASS：SignalBus 上限 64/级联深度 8 截断、回声罐记录+回放、噤声偶衰减+抑制 voice+爆音、共享冷却、脱离区域 5s、确定性签名一致、可扩展注册；`run_anomaly_poc.sh` exit 0 |
 | S1-10 | 关键操作防作弊 + 结算幂等 | engineering-lead | ⬜ | 越权意图被拒且记审计；重复 extractionId 只结算一次 |
 | S1-11 | **L1 剪影合作机制**：服务端权威倒地姿态 + 六类手势剪影（silhouetteId 资源键 + identityMark 正交） | 三方 | ⬜ | 剪影注册表定稿 + L1 下发集成测试 + 六手势可辨识度截图 |
 

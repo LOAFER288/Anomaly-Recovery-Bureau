@@ -173,3 +173,37 @@ bash tests/integration/run_prediction_poc.sh                     # 含 net PoC +
 
 **仍未验证**：真实网络抖动/丢包下的预测表现；输入重发窗口；预测回滚时的 RNG 状态同步
 （当前 step 移动阶段不消费 rng）；渲染帧率的真实视觉平滑（headless 无显示）。
+
+---
+
+## 6. 异常规则引擎 PoC 实测记录（T5-S1-ANOMALY，2026-12-19）
+
+**文件**：`game/shared/signal_bus.gd`、`game/shared/anomaly/anomaly_engine.gd`、
+`game/shared/anomaly/anomaly_constants.gd`、`game/shared/anomaly/definitions/{echo_canister,hush_doll,registry}.gd`、
+`tests/integration/{anomaly_poc,anomaly_test_stub}.gd`、`tests/integration/run_anomaly_poc.sh`。
+
+**实测结果（[本机实测]，28/28 断言 PASS，exit 0）**：
+- SignalBus：每 tick 100 条 → 接受 64、截断 36；70 条 → 接受 64、截断 6；同 tick 按 seq 稳定排序。
+- 级联有界：自触发测试桩在 maxCascadeDepth=8 下处理 9 层（depth 0..8），depth 9 被截断 1 次，无无限递归。
+- 回声罐：8m（256 世界单位）内 20 条噪声被记录、400 单位外不记录；30s 冷却到点回放 1 次，
+  `type=noise / origin=echo1 / intensity=0.4（=1.0×(1-0.6)）/ 位置=自身`。
+- 噤声偶：5m 内 noise 强度 1.0→0.1、范围外保持 1.0；范围内 voice 被抑制（`suppressed_voice=1`，日志无 voice）；
+  60s 吸收一段声音并在随机 5..15s 后释放 `kind=burst / intensity=1.0` 爆音（RNG 注入，同种子同结果）。
+- 共享冷却：两个回声罐相距 400 单位时，30s 到点仅 c1 回放；第二个 30s 轮到 c2（`["c1","c2"]`），不重复刷 c1。
+- 脱离区域：移出 active_area 5s 后 active=false 且不再记录；移回后恢复记录。
+- 确定性：同种子同输入两次运行 `log_signature` / `state_signature` 完全一致；改变输入序列后签名不同。
+- 可扩展：仅在定义数组追加 `stub_cascade`（不改引擎代码）即被注册并调用回调。
+- 回归：`run_prediction_poc.sh`（含 net PoC 与 schema）仍 PASS；schema 51/51。
+
+**复现命令**：
+```
+bash tests/integration/run_anomaly_poc.sh
+```
+
+**与定稿文档的数值差异（已上报，待对齐）**：
+- `maxCascadeDepth`：本 PoC 按指派用 **8**（`anomaly_constants.gd`），`overview.md` §5 写起点 64。
+- 1m = 32 世界单位：`UNITS_PER_METER=32.0` 为占位，待与 `roomStatic.cellSize` / tileset 对齐。
+- 数值（8m/10s/30s、5m/10%/60s/5..15s）均来自 GDD §2.3 占位值，未调平。
+
+**未验证 / 未实现**：组合规则（synergies/conflicts、冲突优先）、异常与 AI/电力/物品的联动消费者、
+真实地图尺度下的数值手感、跨房间多实例性能、网络复制（异常真实规则永不下发，仅可观察线索由后续 Story 接入）。
