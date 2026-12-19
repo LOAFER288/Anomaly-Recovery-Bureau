@@ -1,12 +1,13 @@
 ; 《异常回收局》Godot 4.8 工程配置
-; 阶段：Sprint2 灰盒（T6-S2-RACE）：run/main_scene = 可玩窗口客户端 game_client.tscn。
+; 阶段：Sprint9 灰盒（S9-1，ADR-017）：run/main_scene = 主菜单 main_client.tscn
+;   （点「开始游戏」进入 game_client.tscn；带 --host/--port/--nickname 等 CLI 时菜单自动跳过，兼容自动化）。
 ; dedicated server / headless bot 入口：godot --headless --path . -s res://game/server/raid_room_server.gd（见 docs/engine-reference/godot/README.md §10）。
 
 [application]
 
 config/name="Anomaly Recovery Bureau"
-config/version="0.2.0-graybox"
-run/main_scene="res://game/client/game_client.tscn"
+config/version="0.3.0-graybox"
+run/main_scene="res://game/client/main_client.tscn"
 config/features=PackedStringArray("4.8", "GL Compatibility")
 
 

@@ -2,9 +2,27 @@
 
 2D 俯视角 · 多人合作（1–4 人）· PvE · 搜打撤 · 恐怖探索 · Godot 4.8 原生
 
-> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。
+> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。
 > 尚未验证：真实玩家试玩（Go/No-Go）、精细美术/音频、4 人长时稳定性、公开服务器部署。
 > 立项方案：[《项目立项与开发方案》](docs/PROJECT-CHARTER.md) ｜ 灰盒唯一执行口径：[docs/gdd/graybox-mvp-spec.md](docs/gdd/graybox-mvp-spec.md)
+
+## 快速开始（一键玩）
+
+```bash
+# Windows：双击仓库根目录的 play.bat（或命令行）
+play.bat                    # 1 人开局：自动挑空闲端口起服务端 + 打开主菜单
+play.bat --players 2        # 同一台电脑开 2 个窗口（各自独立昵称与设置）
+play.bat --bots 1           # 1 个窗口 + 1 个自动玩家队友
+play.bat --exe build\windows\AnomalyRecoveryBureau.exe   # 用导出的客户端 exe 代替 Godot 控制台
+
+# Git Bash / Linux / macOS
+bash play.sh                # 同上（参数原样转发）
+python tools/launcher/play_launcher.py --help
+```
+
+主菜单：填**昵称**（结算与跨局解锁记忆用，最多 12 字）与**服务器**（`主机:端口`，默认 `127.0.0.1:8920`，`play.bat` 会自动预填本局端口），点「开始游戏 / 回车」。设置记在 `user://arb_settings.cfg`。进入对局后：`H`/`F1` 随时看操作帮助；准备阶段 10 秒有开局简报（目标/撤离/键位）；`Esc` 或关窗弹退出确认（联机不暂停）；结算后按 `Enter` 退出；`play.bat --loop` 会问「再来一局」（换新随机地图）。连接失败或中途断线会自动回菜单并提示原因、保留刚才填的地址。每局日志/设置/账本在 `build/play/`（不入库）。
+
+> 也可以不用启动器，手动开服 + 开客户端（见下文「运行方法」）；`godot --path .` 默认进主菜单，带 `--host/--port/--nickname` 等参数时自动跳过菜单直连（自动化/导出冒烟沿用）。
 
 ## 现在能玩到什么（灰盒）
 
@@ -17,6 +35,7 @@
 - **断线重连**：30s 宽限 + `rejoinToken`（测试用 `--rejoin-grace` 可调）。
 - **本地预测（S3-1）**：`active` 阶段本地玩家走 `prediction.gd`（同一 `ArbStep` + colliders + 负重移速本地重算，30Hz 输入节拍，按 `ackSeq` 和解）；远端仍 100ms 插值。
 - **双传输（S3-3 / D2'）**：服务端/客户端/bot 支持 `--transport=enet`（默认，UDP）或 `--transport=ws`（WebSocket，浏览器/Web 导出通道）；消息层完全相同。已实测 `--export-release` 导出 Windows 单文件 exe 与 Web 构建（`build/` 不入库）。
+- **入口与上手（S9，ADR-017）**：主菜单（昵称/服务器/开始/退出 + 设置记忆）→ 对局；本地一键启动器 `play_launcher.py`（自动挑空闲端口、起服、开客户端、等待就绪、收尾、可选 `--loop` 再来一局/`--bots` 自动队友/`--exe` 导出客户端）；开局 10 秒简报卡；`H`/`F1` 帮助浮层；连接超时/断线自动回菜单显示原因并预填；HUD 任务目标显示中文类别（回声罐/噤声偶/镜苔/浮石）。
 
 ## 快速导航
 
@@ -40,9 +59,9 @@
 
 > 本机实测 Godot 路径：`C:/Users/12491/AppData/Local/Microsoft/WinGet/Packages/GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe/Godot_v4.8-stable_win64_console.exe`（下文以 `godot` 代称）。
 
-## 运行方法（本地联机灰盒）
+## 运行方法（手动：本地联机灰盒）
 
-默认时间线是 300s 开窗 / 540s 关窗。想快速体验可加测试覆盖参数（服务端日志会打印 `TEST_OVERRIDE`）。
+默认时间线是 300s 开窗 / 540s 关窗。想快速体验可加测试覆盖参数（服务端日志会打印 `TEST_OVERRIDE`）。日常玩请优先用上面的 `play.bat` / `play.sh`。
 
 ```bash
 # 终端 1：服务端（权威模拟 30Hz；默认端口 8920，默认 seed=1）
@@ -52,7 +71,8 @@ godot --headless --path . -s res://game/server/raid_room_server.gd -- --port=892
 #   传输通道：--transport=enet（默认）| --transport=ws（WebSocket：客户端/机器人同样加 --transport=ws）
 
 # 终端 2..5：窗口客户端（每个玩家一个，最多 4 人）
-godot --path . res://game/client/game_client.tscn -- --host=127.0.0.1 --port=8920 --nickname=me
+godot --path . -- --default-host=127.0.0.1 --default-port=8920 --default-nick=me   # 打开主菜单（已预填地址/昵称），点开始
+#   也可跳过菜单直连：godot --path . res://game/client/game_client.tscn -- --host=127.0.0.1 --port=8920 --nickname=me
 
 # 可选：headless 机器人（不占窗口，走真实 ENet 协议；role=A|B）
 godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role=A --nickname=botA
@@ -69,23 +89,26 @@ godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role
 | `F` | 手电开/关（耗电 0.4/s，4 档射程；电量客户端本地推算） |
 | `1`–`6` | 预设手势：停 / 跟我走 / 危险 / 我没事 / 需救援 / 照这边（`gesture`） |
 | `T` | 预设喊话（`speak`，产生 voice 信号） |
+| `H` / `F1` | 开关操作帮助浮层（查看时不暂停；帮助开着时 `Esc` 先关帮助） |
 | 走进撤离区 | 窗口开启时自动请求撤离（`extract`，≤2Hz；服务端按登载协议裁决） |
 | `Esc` | 行动中打开/关闭「退出确认」浮层（联机不暂停）：浮层内 `Enter` 确认退出（放弃本局，不结算）· `Esc` 返回 |
 | 关窗（窗口关闭按钮） | 行动中同样被拦为退出确认浮层；已结算或未入局时直接退出 |
 | `Enter` / `Esc` | 结算面板出现后退出客户端 |
 
-HUD（最小）：相位/任务/倒计时、撤离引导条（未开窗时红字警示「现在退出/关窗＝放弃本局，不结算」、开窗后提示进撤离区、登载中）、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、受击红晕（唯一由 `threatConfirmed` 触发：四边红晕 + 朝向箭头 + 受击方位，1.2s 衰减）、倒地救援提示、结算面板（落账失败/超时时显示「本局未写入账本」警示）。无小地图。
+HUD（最小）：相位/任务（目标类别中文名）/倒计时、撤离引导条（未开窗时红字警示「现在退出/关窗＝放弃本局，不结算」、开窗后提示进撤离区、登载中）、队友模糊状态、自身电量与携带、噪声字幕（只给方向档+类型，不给实体身份）、受击红晕（唯一由 `threatConfirmed` 触发：四边红晕 + 朝向箭头 + 受击方位，1.2s 衰减）、倒地救援提示、开局简报（prepare 阶段居中：目标/撤离/失败条件/键位，不剧透异常规则）、操作帮助浮层（`H`/`F1`）、结算面板（落账失败/超时时显示「本局未写入账本」警示）。无小地图。
 
 ## 测试与证据
 
 ```bash
-# 总回归（22 步，≈14 分钟；不含需显示环境的窗口类）
+# 总回归（24 步，≈16 分钟；不含需显示环境的窗口类）
 bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws+fullroom 三个慢项
 # 10 人排期自动玩家彩排（≈16 分钟；非真人验收样本，见 playtest/README.md §8）
 bash tests/integration/run_tenplayer_rehearsal.sh --mode=standard --out=<空目录>
 # 导出（需已安装 4.8.stable 导出模板；产物在 build/，不入库）
 godot --headless --path . --export-release "Windows Desktop" build/windows/AnomalyRecoveryBureau.exe
 godot --headless --path . --export-release "Web" build/web/index.html
+# 一键启动器（无窗口路径：自动挑端口 + 起服 + 2 机器人短局）
+bash tests/integration/run_launcher_smoke.sh
 # gdUnit4 单元测试（tests/unit 3 套件 16 条）
 bash tests/integration/run_gdunit4.sh
 # 窗口类（需桌面显示环境）
@@ -95,7 +118,9 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→**enemy_raid**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 22 步 806s 全绿（Sprint8） |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**launcher_smoke**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 24 步 859s 全绿（Sprint9） |
+| `run_menu_boot_poc.sh`（S9-1） | 真实 `main_client.tscn` + `game_client.tscn`（headless）+ 真服务端：菜单就绪、非法地址被拒、点开始切场景（from_menu）、入局收 state、设置落盘、H 开关帮助（HUD model 同步）、帮助开着 Esc 只关帮助；另跑连接失败回菜单探针（CONNECT_TIMEOUT→RETURN_MENU→错误提示/预填/旧客户端释放） | 29 断言 |
+| `run_launcher_smoke.sh`（S9-2） | `play_launcher.py` 无窗口路径（`--players 0 --bots 2`）：自动挑端口、起服 READY、2 机器人 A/B、短窗关窗失败结算、SERVER_DONE（settled_hold/failed）、BYE joined=2、机器人 DONE code=0 settled=true；空客户端配置立即失败 | 12 断言 |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI（含听伥静态灯不钉死/不抖振）/任务/结算数值 | 129 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
@@ -114,7 +139,7 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_enemy_raid_poc.sh`（S8） | 1 服务端 + 听伥 1 只（`--enemy-count=1`，TEST_OVERRIDE 摆位）+ 2 机器人（victim 站桩开手电 / rescuer 走近救援）：受击 `threatConfirmed` 专发不广播、倒地→3s 救起→无敌、转追救援者、团灭失败结算与账本 | 33 断言（墙钟 ≈52s） |
 | `run_tenplayer_rehearsal.sh`（S6-3） | 10 个自动玩家按 `seed_book.json` 3 波（10/10/6 人）实跑 15 场共用一本账：排期/种子差异/逐场落账/跨局解锁 150 | 32 断言（≈16 分钟，不入 CI） |
 
-> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、enemy_raid、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI，10 人彩排（≈16 分钟整局）也不入 CI。
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、enemy_raid、menu_boot、launcher_smoke、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI，10 人彩排（≈16 分钟整局）也不入 CI。
 
 ## 技术栈（D1=B：Godot 4.8 原生）
 
@@ -127,13 +152,14 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 ## 目录结构
 
 ```
-game/           # Godot 工程（project.godot 的 main_scene = game/client/game_client.tscn）
+play.bat / play.sh  # 一键开局入口：调 tools/launcher/play_launcher.py
+game/           # Godot 工程（project.godot 的 main_scene = game/client/main_client.tscn 主菜单）
   shared/       # 纯规则核心（确定性；客户端/服务端共用）
   server/       # 正式服务端 raid_room_server.gd + Sprint1 PoC 服务端
-  client/       # game_client.tscn / game_hud.gd / game_bot.gd / view/（光照+灰盒绘制）
+  client/       # main_client.tscn 主菜单 / game_client.tscn 对局 / game_hud.gd / game_bot.gd / view/
   audio/        # 占位（音频线未接入）
 tests/          # unit/（gdUnit4）、integration/（PoC 与 e2e 脚本）、view_poc/、lighting_poc/
-tools/          # ci/schema_validate.py、persistence/settle.py
+tools/          # ci/schema_validate.py、persistence/settle.py、launcher/play_launcher.py
 addons/gdUnit4/ # vendored 测试框架（v7.0.0/master，CLI 用）
 docs/           # 立项、GDD、架构、协议、美术、路线、决策、任务、测试
 ```
@@ -149,6 +175,8 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 - 导出模板已安装；Windows exe 与 Web 构建均已实测可加载并联机（`run_export_runtime_smoke.sh` 12/12，Chrome headless + 软件 WebGL）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。
 - 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
+- **S9 可玩入口的未验证项**：`play.bat` 双击本身（cmd 窗口）与 `--players 1` 的完整真人「点开始→打完一局→Enter 退出→再来一局」交互未由真人手动走完；已自动验证的是——主菜单 headless 驱动（点开始/非法地址/设置落盘/H 帮助/Esc 行为 29 断言）、连接失败回菜单（探针）、`play_launcher.py` 无窗口路径（起服/2 机器人/结算/DONE，12 断言）、带 `--port` 等 CLI 时主场景自动跳过菜单直连（窗口实测）、`--default-host/--default-port` 启动菜单窗口（实测 `[MENU] READY`）；主菜单/开局简报/帮助三张窗口截图经人工目检布局，但未入自动像素断言。`--bots` 队友是脚本化 A/B 机器人（非真人）；`--exe` 导出客户端路径与 `--loop` 的「再来一局」分支未实跑（继承 S3-6 导出冒烟口径：导出 exe 带 CLI 自动跳过菜单直连）。
+- Web 构建的主场景现在也是主菜单：**Web 导出仍自动跳过菜单直连**（保持 S3-6 冒烟口径），浏览器里的菜单交互未验证（Web 构建未重导出验证本轮改动）。
 - Web 通道（D2'）传输层 `--transport=ws`（含 bot 完整结算局）与浏览器真实加载均已实测；Web 构建默认即 ws，页面为 https 时自动 wss。线上 HTTPS/wss 部署层未验证。
 - 产品负责人已授权（2026-12-19）：除真人试玩外，后续普通技术/设计决策由主理人按最优判断推进，不再逐项请示。
 

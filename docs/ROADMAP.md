@@ -107,3 +107,15 @@
   - S8-3 机器人 `--enemy-mode=victim|rescuer` + 服务端 `--enemy-at` 测试后门 → `run_enemy_raid_poc.sh` **33/33 PASS**（墙钟 51.5s：两击倒地→3s 救起→无敌→转追救援者→团灭失败结算；5 条 threatConfirmed 专发不串）。
   - S8-4 `run_all.sh` **22 步 806s 全绿**；`ci.yml` 增一步；ADR-016、TASKS、README、engine-ref §18 同步。
 - **下一关卡仍不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（材料就绪、待组织）；S9 候选：4 人满员+听伥联机压测与 bot 躲敌/闪避、真人听伥难度与红晕调平、同时断线/宽限过期风暴、`wss` 线上反代、Firefox/Safari/移动端、潮期听感调平、CI runner 实跑。
+
+---
+
+## 2026-12-19 再更新（Sprint9：可玩入口——主菜单 + 一键开局 + 简报/帮助）
+
+- 产品负责人指示「继续不要停，先跳过所有的真人试玩，一直开发到游戏能玩为止」——把「人能自己开一局并打完看到结算」的入口补齐（原状：必须敲 3 条终端命令、无菜单、连不上无声挂住、新手无规则/键位提示）；**不改任何玩法规则/协议/数值**。
+- **Sprint9 ✅（ADR-017，无协议版本变更）**：
+  - S9-1 主菜单成为 `run/main_scene`：昵称/服务器 `主机:端口` 输入、地址校验、开始/退出、设置记忆（`user://arb_settings.cfg`）；带 CLI 参数/Web 自动跳过菜单保持旧自动化口径；连接超时或断线自动回菜单、显示原因并预填原值（`RETURN_MENU` / `ERROR_SHOWN`）。`run_menu_boot_poc.sh` **29/29 PASS**。
+  - S9-2 一键开局：`play.bat`/`play.sh` → `tools/launcher/play_launcher.py` 自动挑空闲 UDP 端口、起 headless 服务端等 READY、开 1–4 个窗口客户端（进主菜单并预填端口）或 `--bots` 自动队友、结算后等 `DONE` 收尾并打摘要、`--loop` 可换种子再来一局。`run_launcher_smoke.sh` **12/12 PASS**。
+  - S9-3 开局简报（prepare 10s 居中卡：目标/撤离/失败/键位，不剧透异常规则）、`H`/`F1` 帮助浮层（Esc 先关帮助）、HUD 任务目标中文类别名；三张窗口截图目检并修正两处排版问题。
+  - S9-4 `run_all.sh` **24 步 859s 全绿**；`ci.yml` 增两步；ADR-017、README（快速开始/运行方法/键位/测试表/限制）、TASKS、engine-ref §19（K42–K46）同步。
+- **下一关卡仍不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（材料就绪、待组织）；S10 候选：`play.bat` 双击/`--players 1` 真人全程手测与 `--loop`/`--exe`/多窗口路径、菜单/帮助像素断言、Web 重导出验菜单、4 人满员+听伥压测与真人躲敌/听伥难度调平、同时断线风暴、`wss` 线上部署、CI runner 实跑、潮期听感调平。

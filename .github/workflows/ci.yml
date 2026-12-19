@@ -128,6 +128,14 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_enemy_raid_poc.sh
+      - name: 回归：主菜单/入房/帮助浮层（S9-1，main_client + game_client headless + 真服务端，29 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_menu_boot_poc.sh
+      - name: 回归：一键开局启动器（S9-2，play_launcher 自动挑端口 + 起服 + 2 机器人短局，12 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_launcher_smoke.sh
       - name: 回归：WebSocket 传输通道（S3-3 / D2'，server --transport=ws + bot 完整结算局）
         run: |
           set -e

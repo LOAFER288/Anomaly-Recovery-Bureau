@@ -14,7 +14,11 @@
 #   my_pos = render_position()（预测位置 + 平滑残差），相机继续 lerp）；prepare/extracting/settled
 #   阶段不预测，reset_to 跟随权威坐标。远端玩家 = remote_interpolator.gd 100ms 插值。
 # CLI（`--` 之后）：--host=127.0.0.1 --port=8920 --nickname=player
-#   [--shot-path=<png> --shot-after=<sec>] [--quit-after=<sec>] [--auto-walk=1]
+#   [--shot-path=<png> --shot-after=<sec>] [--quit-after=<sec>] [--auto-walk=1] [--connect-wait=<sec>]
+# S9-1（ADR-017）：主菜单进入时从 SceneTree meta "arb_launch"（host/port/nickname/from_menu）取连接参数（CLI 覆盖）；
+#   连接超时（connect_wait，默认 15s）或对局中服务器断开时，from_menu 的客户端不再默默退出，而是切回主菜单并
+#   通过 meta "arb_menu_error" / "arb_menu_prefill" 传回「无法连接」原因与刚才填的地址；直接 CLI 启动仍 _quit(1)。
+#   H / F1 开关游戏内帮助浮层（help_open → HUD _draw_help；开启时 Esc 先关帮助，不弹退出确认）。
 extends Node2D
 
 const Protocol = preload("res://game/shared/protocol.gd")
@@ -40,6 +44,9 @@ var shot_after: float = -1.0
 var quit_after: float = -1.0
 var auto_walk: bool = false
 var connect_wait: float = 15.0
+# S9-1（ADR-017）
+var from_menu: bool = false
+var help_open: bool = false
 
 # ---- 网络/会话 ----
 var peer: MultiplayerPeer
@@ -111,6 +118,16 @@ func _ready() -> void:
 		var page_host = JavaScriptBridge.eval("window.location.hostname", true)
 		if page_host != null and str(page_host) != "":
 			host = str(page_host)
+	# S9-1：先读主菜单传来的连接参数（一次性 meta），CLI 参数随后可覆盖。
+	if get_tree().has_meta("arb_launch"):
+		var launch: Variant = get_tree().get_meta("arb_launch")
+		if launch is Dictionary:
+			var ld: Dictionary = launch
+			host = str(ld.get("host", host))
+			port = int(ld.get("port", port))
+			nickname = str(ld.get("nickname", nickname))
+			from_menu = bool(ld.get("from_menu", false))
+		get_tree().remove_meta("arb_launch")
 	for arg in OS.get_cmdline_user_args():
 		var text: String = str(arg)
 		if text.begins_with("--host="):
@@ -119,6 +136,8 @@ func _ready() -> void:
 			port = int(text.substr(7))
 		elif text.begins_with("--nickname="):
 			nickname = text.substr(11)
+		elif text.begins_with("--connect-wait="):
+			connect_wait = float(text.substr(15))
 		elif text.begins_with("--shot-path="):
 			shot_path = text.substr(12)
 		elif text.begins_with("--shot-after="):
@@ -149,7 +168,8 @@ func _ready() -> void:
 	api.connected_to_server.connect(_on_connected)
 	api.server_disconnected.connect(_on_disconnected)
 	print("[CLIENT] START pid=", OS.get_process_id(), " host=", host, " port=", port, " nick=", nickname,
-		" window=", get_viewport_rect().size, " auto_walk=", auto_walk)
+		" window=", get_viewport_rect().size, " auto_walk=", auto_walk, " from_menu=", from_menu,
+		" connect_wait=%.1f" % connect_wait)
 	_connect()
 
 
@@ -193,7 +213,10 @@ func _on_disconnected() -> void:
 	connected = false
 	if not _quitting and settled_payload.is_empty():
 		print("[CLIENT] SERVER_DISCONNECTED tick=", server_tick, " phase=", phase)
-		_quit(1)
+		if from_menu:
+			_return_to_menu("与服务器的连接已断开（%s:%d）——服务器可能已结束本局或重启。" % [host, port], "disconnected")
+		else:
+			_quit(1)
 
 
 func _send_json(d: Dictionary) -> void:
@@ -217,6 +240,24 @@ func _quit(code: int) -> void:
 	print("[CLIENT] QUIT code=", code, " phase=", phase, " tick=", server_tick, " states=", state_count,
 		" elapsed=%.1f" % elapsed)
 	get_tree().quit(code)
+
+
+# S9-1（ADR-017）：从主菜单进入的客户端连接失败/被断开时切回主菜单（带原因与预填），而不是窗口一闪而过。
+func _return_to_menu(msg: String, reason: String) -> void:
+	if _quitting:
+		return
+	_quitting = true
+	print("[CLIENT] RETURN_MENU reason=", reason, " host=", host, " port=", port, " elapsed=%.1f" % elapsed)
+	var api: MultiplayerAPI = get_tree().get_multiplayer()
+	if api.multiplayer_peer != null:
+		api.multiplayer_peer = OfflineMultiplayerPeer.new()
+	get_tree().set_meta("arb_menu_error", msg)
+	get_tree().set_meta("arb_menu_prefill", {"nickname": nickname, "address": "%s:%d" % [host, port]})
+	var menu: Node = load("res://game/client/main_client.tscn").instantiate()
+	get_tree().root.add_child(menu)
+	if get_tree().current_scene == self:
+		get_tree().current_scene = menu
+	queue_free()
 
 
 # S5-2（ADR-012）：关窗/退出保护。已结算或尚未入局直接退出；行动中（含 prepare/extracting）只打开确认浮层。
@@ -378,6 +419,13 @@ func _process(delta: float) -> void:
 			if retry_clock >= 0.5:
 				retry_clock = 0.0
 				_connect()
+		else:
+			print("[CLIENT] CONNECT_TIMEOUT host=", host, " port=", port, " waited=%.1f" % elapsed,
+				" from_menu=", from_menu)
+			if from_menu:
+				_return_to_menu("无法连接服务器 %s:%d —— 请确认服务端已启动（双击 play.bat 会自动开服），或检查地址后重试。" % [host, port], "connect_timeout")
+			else:
+				_quit(1)
 		return
 	if static_ready and my_pos_valid:
 		cam_pos = cam_pos.lerp(my_pos, clampf(delta * 14.0, 0.0, 1.0))
@@ -498,6 +546,7 @@ func _build_hud_model() -> Dictionary:
 		"teammates": tm,
 		"threat": {"age": elapsed - threat_flash_t, "dir": threat_flash_dir} if threat_count > 0 else null,
 		"captions": caps,
+		"help": help_open,
 		"settled": settled_out,
 		"menu": menu_open,
 	}
@@ -609,8 +658,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			menu_open = false
 			print("[CLIENT] EXIT_MENU open=false phase=", phase, " tick=", server_tick)
 		return
+	# S9-1（ADR-017）：H / F1 开关帮助浮层；帮助开着时 Esc 先关帮助（不弹退出确认）。
+	if key == KEY_H or key == KEY_F1:
+		help_open = not help_open
+		print("[CLIENT] HELP open=", help_open, " phase=", phase)
+		return
+	if help_open and key == KEY_ESCAPE:
+		help_open = false
+		print("[CLIENT] HELP open=false phase=", phase, " via=esc")
+		return
 	if key == KEY_ESCAPE:
 		menu_open = true
+		help_open = false
 		print("[CLIENT] EXIT_MENU open=true phase=", phase, " tick=", server_tick)
 		return
 	if key == KEY_F:

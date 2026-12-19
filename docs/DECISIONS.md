@@ -300,3 +300,30 @@
   - 真人听伥对局手感未验证：修复后听伥从「约一半地图钉死出生点不动」变为会离点巡游、会逐盏调查可见真实灯（alertBand 更多时间=1），实际难度与压迫感须真人试玩确认；红晕仅逻辑+绘制实现，无像素级自动断言（窗口冒烟未覆盖听伥）。
   - `--enemy-at` 为测试后门（日志打 TEST_OVERRIDE），正式对局不使用；演练 bot 为脚本化行为（不闪避），未覆盖 4 人满员+听伥、真人躲敌、听伥被回声罐/镜苔诱饵拉走的联机表现（纯 sim 已测）。
   - 听伥脚步噪声同 tick 与 `threatConfirmed` 的客户端音画对位未在窗口类实测。
+
+### ADR-017：可玩入口——主菜单 + 一键开局启动器 + 开局简报/帮助浮层（S9）
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint9）
+- **问题**（「能玩」门槛不在规则而在入口）：
+  1. 此前要玩一局必须开终端敲 3 条命令（headless 服务端 + 带 `--host/--port/--nickname` 的 `game_client.tscn`），`project.godot` 的主场景直接就是对局客户端：**没有任何菜单/输入界面**，双击导出 exe 只会连 `127.0.0.1:8920`、15 秒后无声挂住；普通玩家（以及真人试玩主持）无法自行开局。
+  2. 连接失败路径不友好：`_process` 在 `connect_wait` 到期后停止重试但**不提示也不退出**；对局中服务器断开直接 `_quit(1)`，窗口一闪而过。
+  3. 新手在 10 秒准备阶段没有任何规则/键位提示（此前只靠 README 与主持人口头教学）；HUD 任务栏显示的是 `echo_canister` 等英文 id。
+  4. 产品负责人指示「先跳过所有真人试玩，一直开发到游戏能玩为止」——先把「人能自己开一局并打完看到结算」这条通路做扎实（不改任何玩法规则/协议/数值）。
+- **决策**（**无协议/线格式/玩法数值变更**，`PROTOCOL_VERSION=2`；全部为入口、呈现与本地编排）：
+  - **S9-1 主菜单（`game/client/main_client.gd/.tscn`，`run/main_scene` 切到 `main_client.tscn`）**：Godot Control 树 + 内嵌 NotoSansSC（同 HUD，Web 中文字体可用）；标题、昵称（≤12 字）、服务器 `主机:端口`、状态/报错行、开始游戏/退出按钮、一局流程与键位速览。地址解析（`_parse_addr`）：接受 `host`、`host:port`、`ws://`/`wss://` 前缀；主机限 `[A-Za-z0-9._-]`、端口 1–65535，非法则原地报错不切场景。设置存 `ConfigFile`（`user://arb_settings.cfg`，`--settings-path=` 可改，测试/多开隔离）。点开始/回车：存设置 → 写 SceneTree meta `arb_launch={host,port,nickname,from_menu:true}` → `call_deferred("_enter_game", …)` 实例化 `game_client.tscn`、挂到 root 并接替 `current_scene`、释放自身。
+    - 兼容既有自动化：菜单检测到 `--host=`/`--port=`/`--nickname=`/`--auto-walk=`/`--shot-path=`/`--quit-after=`/`--auto-start=1` 或 **Web 导出** 时不显示菜单，直接进 `game_client`（保持导出冒烟/窗口测试口径）；`--default-host=/--default-port=/--default-nick=` 只预填菜单（启动器用）。
+  - **S9-1b 失败回菜单**：`game_client.gd` 读一次性 meta `arb_launch`（CLI 参数仍可覆盖、新增 `--connect-wait=`）；`connect_wait` 到期（默认 15s）打 `CONNECT_TIMEOUT`，`from_menu` 时不再沉默——`_return_to_menu` 打印 `RETURN_MENU reason=connect_timeout|disconnected`、把 SceneMultiplayer 切回 `OfflineMultiplayerPeer`、写 meta `arb_menu_error`/`arb_menu_prefill`、实例化菜单并接管 `current_scene`；菜单 `_ready` 消费并显示红色原因行、预填刚才的地址/昵称（`ERROR_SHOWN`）。直接 CLI 启动（无 from_menu）仍 `_quit(1)`，旧测试不变。菜单 `_ready` 重置 `auto_accept_quit=true`（菜单里关窗=退出）；进入对局后 game_client 再设回 `false` 并接管退出保护（S5-2 不变）。
+  - **S9-2 一键开局启动器** `tools/launcher/play_launcher.py` + 根目录 `play.bat`（Windows 双击）/`play.sh`：找 Godot（`--godot` > `GODOT_BIN` > PATH > winget 包）；`--port 0` 时从 8920 起找空闲 UDP 端口；起 headless 服务端（日志/设置/账本在 `build/play/`，账本 `settle.sqlite3` 跨局保留解锁）并等 `[SERVER] READY`；开 N 个窗口客户端（`--players` 1–4，默认用同目录非 console 版 Godot 以免多弹黑框；`--no-menu` 直连；`--exe` 用导出 exe；`--pass-arg` 透传）或 M 个 headless 机器人队友（`--bots`，role A/B 交替）；`--window-open/--window-close` 测试覆盖、`--wall-timeout`、`--loop`（本局有 SETTLED 时按 Enter 换随机种子再来一局）。收尾：客户端全退后若服务端已到结算（日志见 `PHASE_SETTLED`/`SETTLE`）等它自然走完 settled hold 打 `DONE`（≤14s），否则立即强停；打印 `SERVER_DONE`/`BYE joined=…` 摘要。空客户端配置（players=0 & bots=0）立即报错退出 1。
+  - **S9-3 开局简报与帮助浮层**（`game_client.gd` + `game_hud.gd`，纯呈现、不改规则）：`H`/`F1` 开关 `help_open`（→ model.help → `_draw_help` 680×452 盖层：任务/撤离/键位表/倒地救援/失败条件/“听伥没有眼睛，追的是声音和光”提示，不透露异常解法）；帮助开着时 `Esc` 先关帮助、不弹退出确认（退出确认浮层打开时 H 无效，退出确认逻辑不变）；`prepare` 阶段居中 `_draw_briefing`（目标类别中文名、撤离窗 5:00/9:00、失败条件、键位、10 秒后行动）；HUD 任务栏目标改中文类别名 `TARGET_NAMES`（不再溢出面板）；引导条 prepare 文案修正（此前误把 `mission.countdown`=距开窗 300s 写成「距行动开始」，现只述规则并提示 H）；底部提示行加 H 帮助。
+- **证据**：
+  - `tests/integration/run_menu_boot_poc.sh` **29/29 PASS**（P1 `menu_boot_poc.gd`：菜单三控件就绪、默认昵称非空、非法地址「这不是地址」被拒且留在菜单报错、点开始按钮后切入 `game_client`（`from_menu=true`、菜单节点已释放）、入局收到 state、`settings.cfg` 落盘昵称/地址、`H` 开帮助且 HUD model.help=true、`H` 关、帮助开着 `Esc` 只关帮助且 `menu_open=false` 未退出；P2 `menu_timeout_poc.gd`：连死端口 `connect-wait=1.2` → 1.29s 内回菜单、`CONNECT_TIMEOUT`/`RETURN_MENU reason=connect_timeout`/`ERROR_SHOWN` 状态栏含「无法连接服务器 127.0.0.1:8969」、地址/昵称预填、旧客户端释放、meta 已消费）。
+  - `tests/integration/run_launcher_smoke.sh` **12/12 PASS**（`play_launcher.py --players 0 --bots 2 --port 0 --seed 7 --window-open 3 --window-close 12`：自动挑端口 8920、READY、两机器人 JOIN（会话号按读档完成顺序，机器人2 得 s_01）、关窗失败 `PHASE_SETTLED outcome=failed`、`SERVER_DONE tick=994 reason=settled_hold`、`BYE joined=2 exit=0`、两机器人 `DONE code=0 settled=true`；空配置 rc=1）。
+  - 回归既有：`run_exit_guard_poc.sh` 15/15 不变；`run_graybox_client_smoke.sh`（窗口截图 mean=0.0626）PASS；逐脚本 `--check-only` 通过。
+  - 窗口实测：主场景带 `--port=… --nickname=… --auto-walk=1` 自动跳过菜单（`AUTO_START reason=cli_args`）→ CONNECTED/WELCOME/STATE_FIRST/SHOT/QUIT code=0；`--default-host/--default-port` 启动菜单窗口打印 `MENU READY host=127.0.0.1 port=8991`。三张 960×540 截图（主菜单 / 开局简报 / 帮助浮层）人工目检布局与中文渲染，并据目检修了两处（菜单提示与规则行换行、任务栏英文 id 溢出→中文类别名），截图在 `build/ui_shots/`（不入库）。
+  - `run_all.sh` 扩为 **24 步 859s 全绿**（新增 menu_boot 9s、launcher_smoke 37s）；`ci.yml` 增两步（runner 未实跑）。
+- **未验证 / 风险**：
+  - **真人手动交互未走**：`play.bat` 双击（cmd 窗口）与 `--players 1` 的「点开始→打完→Enter 退出→再来一局」全程未由人手完整走过；已覆盖的是 headless 探针（点按钮/按键/回退）与窗口级单点实测。`--loop` 的「再来一局」分支、`--exe` 导出客户端路径、`--players ≥2` 多窗口同机、`--no-menu` 窗口路径未实跑。
+  - 主菜单/简报/帮助三图仅目检、**无像素级自动断言**；headless 下 Control 以 64×64 视口布局，探针只断言状态与逻辑，不校验排版；字号/颜色对不同显示器可读性未做真人测试。
+  - Web 构建未重导出验证本轮：导出页仍自动跳过菜单（保持 S3-6 口径），浏览器里使用菜单（含 LineEdit 输入法/焦点）未验证。
+  - 启动器在 Linux/macOS 走 `GODOT_BIN`/PATH（本机仅在 Windows git-bash 实测）；端口探测为 UDP bind 近似（极短竞争窗口由服务端 `FATAL`+启动器报错兜底）。
+  - 不改玩法与难度：S8 遗留的 4 人+听伥压测、真人躲敌手感、修复后听伥难度调平、CI runner 实跑、`wss` 线上部署等仍在待办。

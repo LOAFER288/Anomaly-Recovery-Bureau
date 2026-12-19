@@ -7,6 +7,8 @@
 #   结算面板对 settleError（落账失败/超时降级）追加提示行。HUD 仍只读 model，不推导状态。
 #   S8（ADR-016）：受击红晕——model.threat={age,dir} 来自服务端 threatConfirmed（唯一触发源；声音事件不触发），
 #     四边红色渐隐叠条 + 屏幕中心朝向箭头 + 顶部方位字样，1.2s 线性衰减；只读 model，不推导。
+#   S9-1（ADR-017）：开局简报（phase=="prepare" 时居中卡片：任务目标/撤离规则/键位速览）与
+#     帮助浮层（model.help=true 时盖在最上层：完整键位、倒地/失败规则；H/F1 开关由客户端维护）。
 # 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）。
 #   内嵌原因：Web 导出/浏览器环境拿不到系统中文字体，SystemFont 会整片显示为方框（S3 实测）。不引用 server/。
 # 用法：var h = HudScript.new(); layer.add_child(h); h.set_model({...})
@@ -19,6 +21,9 @@ const NOISE_NAMES: Dictionary = {
 }
 const UNLOCK_NAMES: Dictionary = {
 	"battery_pack": "电池组（手电初始电量 150）",
+}
+const TARGET_NAMES: Dictionary = {
+	"echo_canister": "回声罐", "hush_doll": "噤声偶", "mirror_moss": "镜苔", "negative_mass_stone": "浮石",
 }
 const COL_PANEL: Color = Color(0.03, 0.06, 0.06, 0.80)
 const COL_BORDER: Color = Color(0.55, 0.72, 0.70, 0.50)
@@ -69,6 +74,10 @@ func _draw() -> void:
 	_draw_captions(vs)
 	_draw_guidance(vs)
 	_draw_hint(vs)
+	if str(_model.get("phase", "")) == "prepare" and not bool(_model.get("menu", false)):
+		_draw_briefing(vs)
+	if bool(_model.get("help", false)):
+		_draw_help(vs)
 	if bool(_model.get("menu", false)):
 		_draw_menu(vs)
 
@@ -108,6 +117,72 @@ func _draw_threat(vs: Vector2) -> void:
 	_text(Vector2(c.x - 92.0, 30.0), msg, Color(1.0, 0.42, 0.36, 0.95 * k), 16)
 
 
+func _target_name(mid: String) -> String:
+	var target: String = mid.split(":")[1] if ":" in mid else mid
+	return str(TARGET_NAMES.get(target, target))
+
+
+func _draw_briefing(vs: Vector2) -> void:
+	# S9-1（ADR-017）：开局简报（prepare 阶段 10s 居中卡片）——目标/撤离规则/键位速览，不剧透异常规则。
+	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.01, 0.02, 0.02, 0.50), true)
+	var w: float = 656.0
+	var h: float = 306.0
+	var x: float = (vs.x - w) * 0.5
+	var y: float = (vs.y - h) * 0.5
+	_panel(Rect2(x, y, w, h))
+	var mission: Dictionary = _model.get("mission", {})
+	var mid: String = str(mission.get("id", ""))
+	_text(Vector2(x + 24, y + 34), "行动简报 · 准备阶段（行动即将开始）", COL_GOOD, 20)
+	_text(Vector2(x + 24, y + 66), "任务目标：带出 ≥2 件异常，其中至少 1 件为【%s】" % _target_name(mid), COL_TEXT, 15)
+	_text(Vector2(x + 24, y + 92), "撤离窗口：行动开始后 5:00 开启，9:00 关闭；开窗后全员进入撤离区自动登载。", COL_DIM, 13)
+	_text(Vector2(x + 24, y + 114), "失败条件：关窗时未撤离，或全员倒地。倒地会掉落携带物，队友在 2m 内持续 3 秒可救起。", COL_DIM, 13)
+	draw_line(Vector2(x + 24, y + 130), Vector2(x + w - 24, y + 130), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 154), "移动  WASD / 方向键        瞄准  鼠标（决定手电朝向）", COL_TEXT, 13)
+	_text(Vector2(x + 24, y + 176), "手电  F 开/关             回收  E（最近可见异常）", COL_TEXT, 13)
+	_text(Vector2(x + 24, y + 198), "放下  Q（最后一件）        喊话  T        手势  1–6", COL_TEXT, 13)
+	_text(Vector2(x + 24, y + 220), "帮助  H / F1              退出确认  Esc（Enter 确认退出·不结算）", COL_TEXT, 13)
+	draw_line(Vector2(x + 24, y + 236), Vector2(x + w - 24, y + 236), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 262), "听伥没有眼睛：它追的是你弄出的声音和光。异常各有规则，线索藏在画面与声响里。", COL_DIM, 12)
+	_text(Vector2(x + 24, y + 286), "按 H 查看完整帮助 · 10 秒后开始行动", COL_GOOD, 13)
+
+
+func _draw_help(vs: Vector2) -> void:
+	# S9-1（ADR-017）：帮助浮层（H / F1 开关；Esc 先关帮助）——只讲操作与公开规则，不透露异常解法。
+	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.01, 0.02, 0.02, 0.82), true)
+	var w: float = 680.0
+	var h: float = 452.0
+	var x: float = (vs.x - w) * 0.5
+	var y: float = (vs.y - h) * 0.5
+	_panel(Rect2(x, y, w, h))
+	var mission: Dictionary = _model.get("mission", {})
+	var mid: String = str(mission.get("id", ""))
+	_text(Vector2(x + 24, y + 34), "操作帮助（按 H / F1 或 Esc 关闭 · 查看时不暂停）", COL_GOOD, 19)
+	draw_line(Vector2(x + 24, y + 48), Vector2(x + w - 24, y + 48), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 74), "任务：带出 ≥2 件异常，其中至少 1 件为【%s】；任务完成每人 +20。" % _target_name(mid), COL_TEXT, 14)
+	_text(Vector2(x + 24, y + 98), "撤离：撤离窗 5:00 开启、9:00 关闭；开窗后全员进入撤离区（出口房中央）自动登载。", COL_DIM, 13)
+	draw_line(Vector2(x + 24, y + 114), Vector2(x + w - 24, y + 114), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	var rows: Array = [
+		["移动", "WASD / 方向键", "瞄准", "鼠标（决定手电朝向）"],
+		["手电", "F 开/关（耗电；4 档射程）", "回收", "E（最近可见的异常）"],
+		["放下", "Q 放下最后一件携带物", "喊话", "T 喊话（会暴露位置）"],
+		["手势", "1 停 · 2 跟我走 · 3 危险", "手势", "4 我没事 · 5 需救援 · 6 照这边"],
+		["帮助", "H / F1", "退出", "Esc（确认浮层 Enter 退出）"],
+	]
+	var ry: float = y + 142.0
+	for r_v in rows:
+		var r: Array = r_v
+		_text(Vector2(x + 24, ry), str(r[0]), COL_GOOD, 14)
+		_text(Vector2(x + 84, ry), str(r[1]), COL_TEXT, 13)
+		_text(Vector2(x + 344, ry), str(r[2]), COL_GOOD, 14)
+		_text(Vector2(x + 410, ry), str(r[3]), COL_TEXT, 13)
+		ry += 26.0
+	draw_line(Vector2(x + 24, ry + 2), Vector2(x + w - 24, ry + 2), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, ry + 28), "倒地与救援：受击会降血档，归零则倒地并掉落全部携带物；队友在 2m 内持续 3 秒可救起。", COL_WARN, 13)
+	_text(Vector2(x + 24, ry + 52), "失败：关窗时未撤离，或全员倒地（仅损失本局收益，不扣已解锁内容）。", COL_WARN, 13)
+	_text(Vector2(x + 24, ry + 80), "提示：听到的声响只显示方位（可能失真），不显示来源身份；它也一样在听。", COL_DIM, 12)
+	_text(Vector2(x + 24, ry + 104), "左上：相位 / 任务 / 进度 / 撤离窗倒计时　左下：自身电量与携带　右上：队友　右下：声响字幕", COL_DIM, 12)
+
+
 func _draw_mission(vs: Vector2) -> void:
 	var x: float = 12.0
 	var y: float = 10.0
@@ -117,12 +192,11 @@ func _draw_mission(vs: Vector2) -> void:
 	var phase: String = str(_model.get("phase", "-"))
 	var phase_name: String = {"prepare": "准备", "active": "行动中", "extracting": "撤离中", "settled": "已结算"}.get(phase, phase)
 	var mission: Dictionary = _model.get("mission", {})
-	var target: String = str(mission.get("target", ""))
 	var prog: int = int(round(float(mission.get("progress", 0.0))))
 	var countdown: float = float(mission.get("countdown", 0.0))
 	var open: bool = bool(mission.get("extractionOpen", false))
 	_text(Vector2(x + 10, y + 20), "相位：" + phase_name, COL_GOOD if phase == "active" else COL_TEXT)
-	_text(Vector2(x + 10, y + 40), "任务：回收 %s（撤离带出 ≥2 件，含目标 ≥1）" % target, COL_TEXT, 13)
+	_text(Vector2(x + 10, y + 40), "任务：回收 %s（带出 ≥2 件，含目标 ≥1）" % _target_name(str(_model.get("mission", {}).get("id", ""))), COL_TEXT, 13)
 	_text(Vector2(x + 10, y + 58), "进度：%d / 2 件（在线携带）" % prog, COL_TEXT, 13)
 	if open:
 		_text(Vector2(x + 10, y + 78), "撤离窗：已开启 · 距关窗 %.0f s" % countdown, COL_GOOD, 14)
@@ -221,7 +295,7 @@ func _draw_captions(vs: Vector2) -> void:
 
 
 func _draw_hint(vs: Vector2) -> void:
-	var hint: String = "WASD 移动 · 鼠标瞄准 · E 拾取最近可见 · Q 丢弃 · F 手电 · 1–6 手势 · T 喊话 · 撤离区+开窗自动登载 · Esc 退出确认"
+	var hint: String = "WASD 移动 · 鼠标瞄准 · E 拾取 · Q 丢弃 · F 手电 · 1–6 手势 · T 喊话 · H 帮助 · 撤离区+开窗自动登载 · Esc 退出确认"
 	_text(Vector2(14.0, vs.y - 184.0), hint, Color(0.62, 0.72, 0.70, 0.75), 12)
 
 
@@ -248,8 +322,8 @@ func _draw_guidance(vs: Vector2) -> void:
 	var col2: Color = COL_DIM
 	if phase == "prepare":
 		col1 = COL_DIM
-		line1 = "准备阶段 · 距行动开始 %d s" % int(round(cd))
-		line2 = "现在退出不结算 · 任务需带出 ≥2 件（含目标 1 件）"
+		line1 = "准备阶段 · 行动即将开始（撤离窗将在行动开始后 5:00 开启）"
+		line2 = "任务：带出 ≥2 件异常，含目标类别 1 件 · 按 H 查看操作帮助"
 	elif phase == "extracting":
 		col1 = COL_GOOD
 		line1 = "登载中… 全员已在撤离区，正在核对带出物"

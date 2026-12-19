@@ -188,3 +188,17 @@
 | S8-4 | 听伥联机演练：`--enemy-mode=victim\|rescuer`（默认空=旧行为）+ 服务端 TEST_OVERRIDE `--enemy-at=x,y`；`run_enemy_raid_poc.sh` + `enemy_raid_check.py`（33 条） | ✅ | **33/33 PASS**，墙钟 51.5s（连跑 3 次稳定 51.45–51.50s）；victim 2→1→0→1→0、首击 29.7s、间隔 2.50s、救起 3.33s、teamWiped、账本 2 行 |
 | S8-5 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **22 步 806s 全绿**；`ci.yml` 增 enemy_raid；ADR-016、README、ROADMAP、engine-ref §18、本表、工作日志同步 |
 | S8-6 | 遗留（S9 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（材料见 `playtest/`）；4 人满员 + 听伥（`--enemy-count=1`）联机压测与 bot 闪避/躲敌；真人听伥难度/红晕可读性调平（修复后听伥会离点巡游、逐灯调查）；同时断线/宽限过期风暴；`wss` 线上反代与 HTTPS 实测；Firefox/Safari/移动端；潮期听感调平；CI runner 实跑；guard 低配机延迟标定 |
+
+---
+
+## Sprint9：可玩入口——主菜单 + 一键开局 + 开局简报/帮助（2026-12-19）
+
+> 产品负责人指示「继续不要停，先跳过所有的真人试玩，一直开发到游戏能玩为止」——先补「人能自己开一局并打完看到结算」的入口（原状：必须敲 3 条终端命令，无菜单、连不上无声挂住、新手无键位/规则提示）。决策：ADR-017。**无协议/线格式/玩法数值变更**（`PROTOCOL_VERSION=2`）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S9-1 | 主菜单（`main_client.gd/.tscn`，`run/main_scene` 切换）：昵称/地址输入、开始/退出、地址校验、设置记忆、`arb_launch` meta 切场景；CLI/Web 自动跳过菜单兼容；连接超时/断线回菜单（原因+预填） | ✅ | `run_menu_boot_poc.sh` **29/29 PASS**（P1 菜单就绪/非法地址被拒/点开始切 `game_client(from_menu)`/入局 state/设置落盘/H 开关帮助（HUD model 同步）/Esc 只关帮助；P2 死端口 1.29s 回菜单 + 错误提示 + 预填 + 旧客户端释放）；`run_exit_guard_poc.sh` 15/15 不变 |
+| S9-2 | 一键开局启动器：`tools/launcher/play_launcher.py`、`play.bat`、`play.sh`（找 Godot、挑空闲端口、起服等 READY、开 N 窗口/机器人队友、结算等待 DONE、摘要、`--loop`、`--exe`、`--wall-timeout`） | ✅ | `run_launcher_smoke.sh` **12/12 PASS**（`--players 0 --bots 2 --port 0`：READY 8920/seed7、2 机器人 A/B JOIN、短窗失败结算 `SERVER_DONE reason=settled_hold outcome=failed`、`BYE joined=2 exit=0`、机器人 `DONE code=0 settled=true`；空配置 rc=1） |
+| S9-3 | 开局简报（prepare 居中卡）+ `H`/`F1` 帮助浮层（Esc 先关帮助）+ HUD 任务目标中文类别名 + prepare 引导条文案修正 | ✅ | 逻辑：`menu_boot_poc` help_open/hud model/Esc；呈现：三张 960×540 窗口截图人工目检（`build/ui_shots/`，不入库），据目检修菜单换行与任务栏英文 id 溢出；窗口冒烟 `run_graybox_client_smoke.sh` PASS；逐脚本 `--check-only` 通过 |
+| S9-4 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **24 步 859s 全绿**；`ci.yml` 增 menu_boot/launcher_smoke（runner 未实跑）；ADR-017、README、ROADMAP、engine-ref §19、本表、工作日志、MEMORY 同步 |
+| S9-5 | 遗留（S10 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（材料见 `playtest/`）；`play.bat` 双击/`--players 1` 真人全程手动走一遍、`--loop`/`--exe`/多窗口路径实跑；菜单/简报/帮助像素级断言与可读性；Web 重新导出验菜单；4 人满员+听伥压测、真人躲敌手感、听伥难度调平、同时断线风暴、`wss` 线上部署、CI runner 实跑、guard 低配机标定、潮期听感调平 |
