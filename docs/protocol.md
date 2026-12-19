@@ -14,7 +14,7 @@
 - 传输层：Godot 高层多人 API。PC 端用 `ENetMultiplayerPeer`（UDP），单 UDP 端口（起点 8910，可配置）；同一进程内用逻辑房间承载多个 1–4 人小队。**ENet 不支持浏览器**，若 D2 要求 Web 通道则增加 `WebSocketMultiplayerPeer`（4.8 类参考已确认 `create_server` / `create_client`），走 wss + Caddy。
 - 服务端 peer ID 恒为 **1**；客户端 peer ID 由 Godot 分配（随机正整数）。业务身份用服务端签发的 `sessionId`，peer→session 映射只在服务端维护；重连后 peer ID 变化而 `sessionId` 不变。
 - 客户端只发**输入**与**意图**，所有结果由服务端计算后下发。客户端永不发送位置绝对值、伤害、奖励、物品属性。
-- 版本：握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
+- 版本：**协议版本 2**（Sprint2 灰盒增量，见 DECISIONS ADR-003：新增 `drop` 意图、`NOISE_KINDS` 扩为 8 类、结算 `unlocks`、`mission.id/countdown` 语义、对外灯 kind 仅 3 类）。握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
 - 安全：ENet 无内建加密；认证令牌不进日志/URL，服务端对每条 C→S 消息用 `multiplayer.get_remote_sender_id()` 复核身份【设计意图：认证钩子时序待 4.8 核实】。
 
 ### 1.1 连接 / 房间 / 会话流程
@@ -107,8 +107,11 @@ RoomState = {
   "enemies": { /* id -> { x, y, alertBand } */ },
   "items":   { /* id -> { x, y, surface } */ },
   "lights":  { /* id -> { x, y, angle, coneDeg, range, on, intensity, kind } */ },
-  "mission": { "id": "", "progress": 0.0, "extractionOpen": false, "countdown": 0.0 }
+  "mission": { "id": "m_recover2:<targetCategory>", "progress": 0.0, "extractionOpen": false, "countdown": 0.0 }
 }
+# mission.id：灰盒任务编码 `m_recover2:<targetCategory>`（带出 ≥2 件且含目标类别 ≥1）；
+# mission.progress：在线玩家携带中可计入件数（上限 2）；
+# mission.countdown：距下一个任务时间节点（t=300s 开窗 / t=540s 关窗）的秒数。
 
 # L1 低细节版本：只含玩家本应知道的信息
 SilhouetteStub = {
@@ -144,7 +147,7 @@ SilhouetteStub = {
 - `facingBand` 只表达剪影朝向；手电光锥精确几何来自权威 `LightState.angle`。
 
 灯与知识：
-- `LightState.kind` 含 `flashlight|fluorescent|emergency|fake`；镜苔假光源必须服务端注册，同时影响 StateView 与 AI。
+- `LightState.kind` 对外只有 `flashlight|fluorescent|emergency`；镜苔假光源由服务端内部注册为 `fake`（参与 StateView 与 AI），**下发 payload 时 kind 映射为 `fluorescent`**（P6，避免客户端凭 kind 识破假光）。
 - 灯开/关是权威状态；**闪烁相位不进协议**，也不作任何机制输入；可访问性只改本地视觉振幅。
 - 身份只在 `band==2` 时由服务端发 `knowledgeUnlock`；L1 只允许"那里有个东西"的位置记忆。
 
@@ -153,7 +156,7 @@ SilhouetteStub = {
 ```gdscript
 GameEvent =
   | {"t":"noise","id":12,"tick":987,"directionBand":5,"intensity":0.7,
-     "kind":"step|door|device|replay","distortion":0.6}
+     "kind":"step|replay|burst|resonance|trip|tide|impact|rescue","distortion":0.6}
   | {"t":"anomalyCue","id":13,"tick":987,"itemId":"e_0042",
      "cue":"drift|shadowLag|flicker","intensity":0.4}
   | {"t":"lightChanged","id":14,"tick":987,"lightId":"l_03","on":false,"intensity":0.0}
@@ -180,7 +183,8 @@ Intent =
   | {"t":"intent","id":32,"kind":"extract","zoneId":"z1","seq":89}
   | {"t":"intent","id":33,"kind":"transfer","itemId":"e_0042","to":"s_02","seq":90}
   | {"t":"intent","id":34,"kind":"toggleLight","lightId":"l_03","seq":91}
-  | {"t":"intent","id":35,"kind":"gesture","gesture":"gesture_rescue","seq":92}
+  | {"t":"intent","id":35,"kind":"gesture","gesture":"gesture_look","seq":92}
+  | {"t":"intent","id":36,"kind":"drop","itemId":"e_0042","seq":93}    # 放到脚下（15 tick 冷却）
 
 IntentAck =
   | {"t":"ack","id":31,"ok":true,"tick":987}
@@ -201,6 +205,7 @@ SettlementSummary = {
   "penalties": [ {"reason":"injured","value":2} ],
   "total": 8,
   "durabilityChanges": [ {"itemId":"i_07","delta":-5} ],
+  "unlocks": ["battery_pack"],   # 可选；带出 ≥2 件解锁，无解锁为 []
   "serverTime": 0
 }
 ```

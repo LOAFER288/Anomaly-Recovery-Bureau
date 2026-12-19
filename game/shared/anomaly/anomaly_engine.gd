@@ -20,6 +20,12 @@ var group_cooldowns: Dictionary = {}  # group -> remaining seconds
 var active_area: Dictionary = {}   # {x, y, w, h}；空表示全部在区域内
 var signal_log: Array = []
 var suppressed_total: int = 0
+# Sprint2 向后兼容扩展：可选宿主（由 RaidSim 注入，默认 null 不影响既有行为）。
+#   宿主鸭子类型接口：get_lights() -> Array、set_aux_light(id, light) -> void、
+#   remove_aux_light(id) -> void、nearest_wall_point(x, y) -> Vector2、
+#   line_clear(ax, ay, bx, by) -> bool、item_holder(inst_id) -> String。
+#   定义通过 ctx["host"] 访问；未注入时依赖宿主的定义（镜苔/浮石）安全降级为空操作。
+var host = null
 
 var _tick: int = 0
 var _dt: float = 0.0
@@ -30,6 +36,10 @@ func _init(defs: Array = []) -> void:
 	for d in defs:
 		if d is Dictionary and d.has("id"):
 			definitions[str(d["id"])] = d
+
+
+func set_host(h) -> void:
+	host = h
 
 
 func add_instance(inst_id: String, def_id: String, x: float, y: float) -> bool:
@@ -152,6 +162,9 @@ func _process_signal(sig: Dictionary, depth: int, bus) -> void:
 		"kind": str(current.get("kind", "")), "origin": str(current.get("origin", "")),
 		"x": float(current.get("x", 0.0)), "y": float(current.get("y", 0.0)),
 		"intensity": float(current.get("intensity", 0.0)), "depth": depth,
+		"distortion": float(current.get("distortion", 0.0)),
+		"tide_replay": bool(current.get("tide_replay", false)),
+		"dir_offset": int(current.get("dir_offset", 0)),
 	})
 	# 3) 反应器：产出新信号统一推入 depth+1，由 bus 做深度上限校验。
 	for inst_id in ids:
@@ -169,7 +182,7 @@ func _process_signal(sig: Dictionary, depth: int, bus) -> void:
 func _ctx(inst: Dictionary, def: Dictionary, bus) -> Dictionary:
 	return {
 		"engine": self, "instance": inst, "state": inst["state"], "def": def, "bus": bus,
-		"tick": _tick, "dt": _dt, "rng": _rng,
+		"tick": _tick, "dt": _dt, "rng": _rng, "host": host,
 		"units_per_meter": Constants.UNITS_PER_METER,
 		"group_cooldown": get_group_cooldown(str(def.get("cooldown_group", ""))),
 	}

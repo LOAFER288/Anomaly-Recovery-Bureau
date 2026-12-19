@@ -8,7 +8,7 @@
 
 class_name ArbProtocol
 
-const PROTOCOL_VERSION: int = 1
+const PROTOCOL_VERSION: int = 2
 const SILHOUETTE_REGISTRY_VERSION: int = 1
 const TICK_RATE: int = 30
 const FIXED_DT: float = 1.0 / 30.0
@@ -56,10 +56,10 @@ const FIELD_L2_OBSERVABLE = ["x", "y", "surface", "cue", "healthBand", "flashlig
 const FIELD_NOISE = ["t", "id", "tick", "directionBand", "intensity", "kind", "distortion"]
 const FIELD_INTENT = ["t", "id", "kind", "seq", "itemId", "zoneId", "gesture"]
 const FIELD_ACK = ["t", "id", "ok", "reason", "tick", "extractionId"]
-const FIELD_SETTLEMENT = ["extractionId", "sessionId", "missionId", "recovered", "penalties", "total", "durabilityChanges", "serverTime"]
+const FIELD_SETTLEMENT = ["extractionId", "sessionId", "missionId", "recovered", "penalties", "total", "durabilityChanges", "serverTime", "unlocks"]
 const FIELD_SETTLEMENT_RECOVERED = ["itemId", "value"]
 const FIELD_SETTLEMENT_PENALTY = ["reason", "value"]
-const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture"]
+const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture", "drop"]
 const POSE_IDS = ["pose_stand", "pose_down", "pose_trapped"]
 const GESTURE_IDS = ["gesture_stop", "gesture_follow", "gesture_danger", "gesture_ok", "gesture_rescue", "gesture_look"]
 
@@ -72,8 +72,8 @@ const SILHOUETTE_IDS = [
 	"gesture_stop", "gesture_follow", "gesture_danger",
 	"gesture_ok", "gesture_rescue", "gesture_look",
 ]
-const LIGHT_KINDS = ["flashlight", "fluorescent", "emergency", "fake"]
-const NOISE_KINDS = ["step", "door", "device", "replay"]
+const LIGHT_KINDS = ["flashlight", "fluorescent", "emergency"]
+const NOISE_KINDS = ["step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue"]
 const ACK_REASONS = ["outOfRange", "cooldown", "notOwner", "invalidState", "rateLimited"]
 
 

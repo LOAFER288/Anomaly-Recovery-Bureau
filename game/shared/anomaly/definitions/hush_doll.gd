@@ -26,7 +26,7 @@ static func attributes() -> Dictionary:
 	# GDD §2.2 Anomaly.attributes（占位值）
 	return {
 		"researchValue": 25,
-		"economicValue": 4,
+		"economicValue": 5,
 		"mass": 2.0,
 		"transportRequirement": 1,
 		"signalFootprint": 1,

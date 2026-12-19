@@ -13,8 +13,11 @@ const ArbProtocol = preload("res://game/shared/protocol.gd")
 const POSE_STAND: String = "stand"
 const POSE_DOWN: String = "down"
 const POSE_TRAPPED: String = "trapped"
-const GESTURE_HOLD_TICKS: int = 8
-const GESTURE_COOLDOWN_TICKS: int = 10
+# graybox-mvp-spec.md §9.2 / §10.2 Δ2: 持握 24 ticks（0.8s，L1 剪影可辨识）; 冷却 15 ticks（0.5s）
+const GESTURE_HOLD_TICKS: int = 24
+const GESTURE_COOLDOWN_TICKS: int = 15
+# 每会话 seen_seqs 滑窗保留最近 300 条（约 10s；Δ3 防无限增长）
+const SEEN_SEQ_WINDOW: int = 300
 const MAX_INTENTS_PER_TICK: int = 1
 
 var poses: Dictionary = {}            # session -> "stand"|"down"|"trapped"
@@ -22,6 +25,7 @@ var gestures: Dictionary = {}         # session -> gesture key or ""
 var gesture_until: Dictionary = {}    # session -> tick
 var cooldown_until: Dictionary = {}   # session -> tick
 var seen_seqs: Dictionary = {}        # session -> {seq: true}
+var seen_order: Dictionary = {}       # session -> [seq，按到达顺序，滑窗 SEEN_SEQ_WINDOW]
 var intents_this_tick: Dictionary = {}
 var accepted_total: int = 0
 var rejected_forged: int = 0
@@ -33,6 +37,7 @@ func add_session(session: String) -> void:
 	gesture_until[session] = -1
 	cooldown_until[session] = -1
 	seen_seqs[session] = {}
+	seen_order[session] = []
 
 
 func begin_tick(tick: int) -> void:
@@ -87,9 +92,16 @@ func process_gesture(intent: Dictionary, session: String, tick: int) -> Dictiona
 	# 2) seq 去重（幂等/重放保护）
 	if not seen_seqs.has(session):
 		seen_seqs[session] = {}
+	seen_order[session] = []
 	if seen_seqs[session].has(seq):
 		return {"ok": false, "reason": "rateLimited", "gesture": ""}
 	seen_seqs[session][seq] = true
+	var order: Array = seen_order.get(session, [])
+	order.append(seq)
+	while order.size() > SEEN_SEQ_WINDOW:
+		var oldest: int = int(order.pop_front())
+		seen_seqs[session].erase(oldest)
+	seen_order[session] = order
 	# 3) 每会话每 tick 至多 1 条意图（防刷屏）
 	var count: int = int(intents_this_tick.get(session, 0))
 	if count >= MAX_INTENTS_PER_TICK:

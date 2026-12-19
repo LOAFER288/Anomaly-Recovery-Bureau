@@ -290,3 +290,49 @@ CI 契约镜像同步，`schema_validate.py` **65/65 通过**。
 bash tests/integration/run_silhouette_poc.sh            # 含回归，PASS→exit 0
 SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
 ```
+
+---
+
+## 9. Sprint2 共享模拟层（T6-S2-SIM）实测记录（2026-12-19）
+
+**口径**：`docs/gdd/graybox-mvp-spec.md`（§2–§6、§9.2 常量总表；主理人拍板 P1–P6 全部按规范执行）。
+**新增/重写文件**：
+- `game/shared/balance.gd`（规范 §9.2 全量常量表，`class_name ArbBalance`）
+- `game/shared/mapgen.gd`（重写：6 类房型/三档尺寸/2 格宽 2–4 格长走廊/分支树·链·环拓扑/出口 ≥3 跳/archive 掩体/5 件异常与投放约束/fakeAnchor/房间灯/撤离区 128u/4 出生点/enemy_spawn/origin_room）
+- `game/shared/env_anomalies.gd`（重写：连锁停电 12s/跳逐房间·不恢复·10s 应急灯 128u/0.6·powerOff+0.7 跳闸声；回声潮 N≥0.3 信号 ×20、衰减 1/s、上限 120、阈值 100、30s 放大 ×2/失真 +0.5/±2 档 + 2 条延迟重播 +0.25s/+0.75s 偏 64u kind=tide、`tide_replay` 豁免、60s 冷却）
+- `game/shared/enemy_ai.gd`（重写：听伥 idle→patrol/investigate/chase/search、移速 45/80/105/60、听觉 `R=(96+192I)×M` 含 F/L、视距 288u、近身 48u、刺激基础分表 + `score=base/(1+dist/128)`、假光 0.90 可反超 player_seen 0.70、攻击 2.5s/40u、alertBand 三档）
+- `game/shared/mission_flow.gd`（重写：prepare 10s→active；t=300s 开窗、t=540s 关窗；`m_recover2:<targetCategory>`；progress=在线携带件数上限 2；登载协议=全员在撤离区含倒地者 + ≥1 站立；同 tick 全员撤离；关窗未撤离/团灭失败）
+- `game/shared/raid_sim.gd`（重写：phase 状态机 + 固定阶段顺序；手电 flags bit0/0.4/s/4 档 240·192·132·0；负重公式 `v=120×(1−0.35×clamp(W_eff,0,10)/10)×1.2持浮石`；3 槽/10kg；倒地掉落/不可动/6s 冷却外不再攻击；2m 持续 3s 救援 +4s 无敌 + rescue 声；告警/可见性 band_for/payload_for；P6 假光源对外 kind=fluorescent）
+- `game/shared/anomaly/definitions/echo_canister.gd`（latch 单槽 recorded_latest，×0.4、distortion 0.6、共享冷却 30s 组）
+- `game/shared/anomaly/definitions/mirror_moss.gd`（0.5s 蓄能/2s 余辉/6s 冷却/fakeAnchor≤64u/假光 160u·0.6 全向/只被真实光触发/携带强制灭）
+- `game/shared/anomaly/definitions/negative_mass_stone.gd`（共振 0.30 起、每 5s +0.10、封顶 0.80、放下/换手清零）
+- `game/shared/anomaly/anomaly_engine.gd`（向后兼容：`set_host()` 宿主钩子 + ctx["host"]；日志增加 distortion / tide_replay / dir_offset 字段；现有 28 条行为不变）
+- `game/shared/protocol.gd`（**PROTOCOL_VERSION 1→2**：P1 `INTENT_KINDS += drop`；P2 `NOISE_KINDS = step/replay/burst/resonance/trip/tide/impact/rescue`；P3 `FIELD_SETTLEMENT += unlocks`；P6 `LIGHT_KINDS = flashlight/fluorescent/emergency`）
+- `tools/ci/schema_validate.py`（镜像 CANONICAL 同步：版本 2、SETTLEMENT+unlocks、INTENT_KINDS/NOISE_KINDS/LIGHT_KINDS；69 项）
+- `tools/persistence/settle.py`（可选 `unlocks` 字符串数组校验；summary 原样存储/返回，旧 summary 缺省兼容）
+- `game/server/silhouette.gd` / `game/client/silhouette_client.gd`（规范 §9.2：`GESTURE_HOLD_TICKS=24`、`GESTURE_COOLDOWN_TICKS=15`、`seen_seqs` 300 条滑窗；客户端等待 +12→+16 tick）
+- `tests/integration/anomaly_poc.gd`（回声罐 latch 口径适配 + 注册表 4 定义；31 条，较原 28 条增加）
+- `tests/integration/raid_sim_poc.gd` + `tests/integration/run_raid_sim_poc.sh`（新增，127 条断言）
+
+**本机实测（headless，Godot 4.8.stable.official.6b1d9928d）**：
+- 语法门：`--editor --quit` 注册 class_name 后逐脚本 `--check-only` 全部 exit 0（balance/mapgen/raid_sim/env_anomalies/enemy_ai/mission_flow/anomaly_engine/mirror_moss/negative_mass_stone/protocol/world_state/step/silhouette/silhouette_client/raid_sim_poc）。
+- `bash tests/integration/run_raid_sim_poc.sh`（SKIP_REGRESSION=1 首轮与全量均实测）：
+  `[RAIDSIM] SUMMARY passed=127 failed=0` / `[RAIDSIM] RESULT PASS`；runner `RESULT PASS`。
+  关键实测值摘录：地图 seed=20261220 → 7 房 6 类（entry/hall/lab/storage/exit）、走廊 7 条 2 格宽、targetCategory=echo_canister 5 件异常、栅格 BFS 全可达；手电 1s 耗电 0.40，高/中/低档射程 240/192/132；带回声罐 speedMult 0.86（单 tick 位移 3.440=120×0.86×dt）；浮石 1.20（位移 4.800）；静置浮石 64u 内 6kg→0.895；第 4 件 recover invalidState；浮石共振序列 0.30/0.40/0.50/0.60/0.70/0.80、间隔 5s、放下重拿回 0.30；镜苔暗处不亮→照 15→16 tick 蓄能点亮（fakeAnchor 位置精确、160u/0.6、payload 映射 fluorescent）、余辉 2s、冷却 6s、携带强制灭；假光把 chase 反超为 investigate（goal 距 anchor 0.00）；回声罐 latch 回放 intensity 0.40/distortion 0.6、仅 7 字段、诱敌 investigate（dist 0.00）；噤声偶 step 0.25→0.025、voice drop（无公开事件）、爆音 1.0 在 69.0s 释放并诱敌；停电 origin 同 tick 断电、1 跳房 Δt=11.97s、应急灯 Δt=10.03s（128u/0.6）、额外 20s 不恢复；band 灯亮 L1(1)→断电 L0(0)→应急灯 L1(1)；L0 不进 payload、L1 仅 7 字段、L2 stub+L2 字段；任务 progress 1→2→1、t=300s 开窗 countdown≈239.97、登载协议全员同 tick 撤离（2 人 extractionIds）、带出 2 件含 target → mission_complete=true、t=540s 未撤离 windowExpired、全队倒地 teamWiped；听伥 investigate→chase 2 击倒地（攻击间隔 Δt=2.50s，healthBand 2→1→0，impact 0.6 + threatConfirmed），倒地掉落/pose_down/carrying=[]，64u 持续 3s 救起（Δt=2.97s，invuln≈4s，rescue noise 0.3），离开 64u 不救起；回声潮 11×voice(0.5)→N=110 触发，放大 1.0/distortion 0.5，重播 tick 差 [8,23]（+0.25s/+0.75s）强度 1.0 失真 0.5 偏移 64u，潮 30.0s 结束 N=0 冷却 60.0，冷却内不触发、结束后可再触发。
+- `python tools/ci/schema_validate.py --project-root .` → `69/69 项通过，失败 0 项`。
+- 回归（逐项实跑，全部 PASS）：
+  - `bash tests/integration/run_anomaly_poc.sh` → `SUMMARY passed=31 failed=0`，schema 69/69。
+  - `bash tests/integration/run_prediction_poc.sh` → 确定性/和解/插值 PASS，schema 69/69。
+  - `bash tests/integration/run_net_poc.sh` → 三端 tick=45 快照一致 PASS。
+  - `bash tests/integration/run_visibility_poc.sh`（默认 fallback）→ 客户端 RESULT PASS。
+  - `SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh` → client_a/client_b RESULT PASS（新 24/15 手势常量下六手势逐一可见、冷却拒绝、七字段 200 样本）。
+  - `bash tests/integration/run_intent_settle_poc.sh`（含 anomaly/prediction/schema 回归）→ RESULT PASS。
+- `bash tests/integration/run_raid_sim_poc.sh`（全量回归模式）见交接记录，预期同一组 PASS。
+
+**与规范对齐状态**：§10.5 表中旧占位（手电 5.0/s、槽 6、进度开窗/45s 窗口/各自撤离、停电 1.5s/25s 恢复、潮阈值 2.0、AI 55/75/100/60、听觉×640、无 idle/激活延迟 等）已全部替换为规范值；`supply` 普通物资已删除；规范已有值之外**无残留占位**。
+**已知简化 / 待下一轮**：
+- ring 拓扑余边：布局后仅补几何可行（同轴对齐 2–4 格）的 1 条余边，不可行回落连通树（仍满足连通与出口 ≥3 跳）。
+- 回声潮放大/重播只作用于进入 SignalBus 前的显式噪声（sim/env）；异常引擎 on_tick 内部产出的 noise 在潮期间未二次放大（记为 TODO，见 raid_sim.gd）。
+- 结算 `SettlementSummary`（含 unlocks 与 sqlite 幂等落账）、断线宽限/重连全量快照、`intents.gd` 的 drop/槽重校验/登载协议与 `silhouette` 层正式接入不在本轮共享层范围，下一轮 S2-RACE/HARDEN 处理。
+- 镜苔假光源的对外 id 目前映射为 `light_<instId>`（P6 仅规范了 kind 映射；id 若需彻底匿名化由主理人拍板）。
+- 假光源/回声罐方向失真等仅做逻辑与事件字段断言，未做真实渲染/听感验证（headless 无显示）。

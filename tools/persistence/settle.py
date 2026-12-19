@@ -85,6 +85,10 @@ def _validate_summary(summary) -> str | None:
         return "sessionId must be a non-empty string"
     if not isinstance(summary["total"], int):
         return "total must be an integer"
+    if "unlocks" in summary:
+        unlocks = summary["unlocks"]
+        if not isinstance(unlocks, list) or any(not isinstance(x, str) for x in unlocks):
+            return "unlocks must be a list of strings"
     if _contains_forbidden(summary):
         return "summary contains forbidden field"
     return None

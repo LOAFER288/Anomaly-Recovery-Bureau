@@ -10,10 +10,11 @@ class_name ArbStep
 
 const Protocol = preload("res://game/shared/protocol.gd")
 const WorldState = preload("res://game/shared/world_state.gd")
+const BAL = preload("res://game/shared/balance.gd")
 
 const PHASE_ORDER = ["input", "environment", "anomaly", "ai", "mission"]
-const PLAYER_SPEED: float = 120.0
-const PLAYER_RADIUS: float = 10.0
+const PLAYER_SPEED: float = BAL.PLAYER_SPEED
+const PLAYER_RADIUS: float = BAL.PLAYER_RADIUS
 const EPS: float = 0.0001
 
 
@@ -35,8 +36,10 @@ static func step(world_state: Dictionary, inputs_by_player: Dictionary, dt: floa
 		if move.length() > 1.0:
 			move = move.normalized()
 		var origin := Vector2(float(player.get("x", 0.0)), float(player.get("y", 0.0)))
-		var desired: Vector2 = origin + move * PLAYER_SPEED * dt
-		desired = _resolve_collisions(desired, PLAYER_RADIUS, next.get("colliders", []))
+		# Sprint2 向后兼容扩展：每玩家速度乘数（负重/浮石等），缺省 1.0 与 Sprint1 行为完全一致。
+		var speed_mult: float = float(player.get("speedMult", 1.0))
+		var desired: Vector2 = origin + move * PLAYER_SPEED * speed_mult * dt
+		desired = resolve_collisions(desired, PLAYER_RADIUS, next.get("colliders", []))
 		player["x"] = desired.x
 		player["y"] = desired.y
 		var aim := Vector2(float(input.get("aimX", 0.0)), float(input.get("aimY", 0.0)))
@@ -65,10 +68,11 @@ static func step(world_state: Dictionary, inputs_by_player: Dictionary, dt: floa
 	return next
 
 
-static func _resolve_collisions(point: Vector2, radius: float, colliders: Array) -> Vector2:
-	# 占位：圆形玩家 vs 轴对齐矩形（AABB）的最小推出解析。
+static func resolve_collisions(point: Vector2, radius: float, colliders: Array) -> Vector2:
+	# 公共碰撞解析：圆形实体 vs 轴对齐矩形（AABB）的最小推出。
+	# Sprint2 起供敌意 AI / 模拟层复用（原 _resolve_collisions 更名，行为不变）。
 	# TODO(engineering-lead, T5-S2-WORLD)：替换为 roomStatic 的墙体线段 + 连续碰撞/扫描，
-	#   与可见性射线共用同一份线段数据；当前 AABB 只保证移动阶段可测，不代表最终几何。
+	#   与可见性射线共用同一份线段数据；当前 AABB 已由 mapgen 从同一墙线段几何派生（门洞一致）。
 	var p: Vector2 = point
 	for collider in colliders:
 		var rx: float = float(collider.get("x", 0.0))

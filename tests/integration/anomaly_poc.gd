@@ -78,8 +78,10 @@ func _initialize() -> void:
 
 func _test_registry_data() -> void:
 	var defs: Array = Registry.all_definitions()
-	_expect(defs.size() == 2 and Registry.definition_ids() == ["echo_canister", "hush_doll"],
-		"注册表包含 2 个异常定义（echo_canister / hush_doll）")
+	# Sprint2 最小适配：注册表新增 mirror_moss / negative_mass_stone（4 定义），断言同步为完整列表（未削弱）。
+	_expect(defs.size() == 4 and Registry.definition_ids() == [
+		"echo_canister", "hush_doll", "mirror_moss", "negative_mass_stone"
+	], "注册表包含 4 个异常定义（echo_canister / hush_doll / mirror_moss / negative_mass_stone）")
 	var ok_data: bool = true
 	for d in defs:
 		for key in ["id", "name", "category", "attributes", "triggers", "behavior_rules", "make_state", "on_signal", "on_tick"]:
@@ -141,28 +143,35 @@ func _test_echo_canister() -> void:
 	engine.add_instance("echo1", "echo_canister", 0.0, 0.0)
 	var bus = _new_bus()
 	var rng = ArbRng.new(11)
-	var recorded_at_20: int = -1
-	for t in range(1, 906):
-		var sigs: Array = [SignalBus.make_signal("noise", "player", 10.0, 0.0, 1.0, "step")]
-		if t <= 20:
-			# 400 世界单位 > 8m*32=256，应不记录
-			sigs.append(SignalBus.make_signal("noise", "far", 400.0, 0.0, 1.0, "step"))
-		_tick_with(engine, bus, t, rng, sigs)
-		if t == 20:
-			recorded_at_20 = engine.get_instance_state("echo1")["recorded"].size()
-	var st: Dictionary = engine.get_instance_state("echo1")
+	for t in range(1, 21):
+		_tick_with(engine, bus, t, rng, [SignalBus.make_signal("noise", "player", 10.0, 0.0, 1.0, "step")])
+	var latest20: Dictionary = engine.get_instance_state("echo1").get("recorded_latest", {})
+	# 400u > 8m(256u)：不记录、latch 保留
+	_tick_with(engine, bus, 21, rng, [SignalBus.make_signal("noise", "far", 400.0, 0.0, 0.5, "step")])
+	var latest21: Dictionary = engine.get_instance_state("echo1").get("recorded_latest", {})
+	_expect(int(latest20.get("tick", -1)) == 20 and absf(float(latest20.get("intensity", 0.0)) - 1.0) < 0.001,
+		"回声罐 latch：8m 内记录最近一条（tick=%d intensity=%.2f）" % [int(latest20.get("tick", -1)), float(latest20.get("intensity", 0.0))])
+	_expect(int(latest21.get("tick", -1)) == 20 and str(latest21.get("kind", "")) == "step",
+		"回声罐 latch：400u 外信号不记录、latch 保留 tick=%d" % int(latest21.get("tick", -1)))
+	for t in range(22, 931):
+		_tick_with(engine, bus, t, rng, [])
+	var st30: Dictionary = engine.get_instance_state("echo1")
 	var replay_entries: Array = []
 	for e in engine.signal_log:
-		if str(e.get("kind", "")) == "replay":
+		if str(e.get("type", "")) == "noise" and str(e.get("kind", "")) == "replay":
 			replay_entries.append(e)
-	_expect(recorded_at_20 == 20, "回声罐：范围内记录 20 条、范围外(400u)不记录（实际 %d）" % recorded_at_20)
-	_expect(int(st.get("replays", 0)) == 1 and replay_entries.size() == 1,
-		"回声罐：30s 冷却到点回放一次（replays=%d, log=%d）" % [int(st.get("replays", 0)), replay_entries.size()])
+	_expect(int(st30.get("replays", 0)) == 1 and replay_entries.size() == 1,
+		"回声罐：30s 到点回放一次并消费 latch（replays=%d, log=%d）" % [int(st30.get("replays", 0)), replay_entries.size()])
 	if replay_entries.size() > 0:
 		var r: Dictionary = replay_entries[0]
-		_expect(str(r["type"]) == "noise" and str(r["origin"]) == "echo1" and abs(float(r["intensity"]) - 0.4) < 0.001,
-			"回声罐：回放噪声 type=noise/origin=echo1/失真强度 0.4（实际 %.4f）" % float(r["intensity"]))
-		_expect(abs(float(r["x"])) < 0.001 and abs(float(r["y"])) < 0.001, "回声罐：回放位置在自身位置(0,0)")
+		_expect(str(r["type"]) == "noise" and str(r["origin"]) == "echo1" and absf(float(r["intensity"]) - 0.4) < 0.001 and absf(float(r.get("distortion", 0.0)) - 0.6) < 0.001,
+			"回声罐：回放 noise/origin=echo1/强度 0.4/失真 0.6（实际 %.4f/%.2f）" % [float(r["intensity"]), float(r.get("distortion", 0.0))])
+		_expect(absf(float(r["x"])) < 0.001 and absf(float(r["y"])) < 0.001, "回声罐：回放位置在自身位置(0,0)")
+	_expect((engine.get_instance_state("echo1").get("recorded_latest", {}) as Dictionary).is_empty(), "回声罐：回放后 latch 清空（消费）")
+	for t in range(931, 1831):
+		_tick_with(engine, bus, t, rng, [])
+	_expect(int(engine.get_instance_state("echo1").get("replays", 0)) == 1,
+		"回声罐：latch 清空后 30s 无新声不回放（replays=%d）" % int(engine.get_instance_state("echo1").get("replays", 0)))
 
 
 func _test_hush_doll() -> void:
@@ -211,10 +220,11 @@ func _test_shared_cooldown() -> void:
 	var bus = _new_bus()
 	var rng = ArbRng.new(33)
 	for t in range(1, 901):
-		_tick_with(engine, bus, t, rng, [
-			SignalBus.make_signal("noise", "p", 0.0, 0.0, 1.0, "step"),
-			SignalBus.make_signal("noise", "p", 400.0, 0.0, 1.0, "step"),
-		])
+		# t=900 是 c1 回放 tick：c1 位置不再喂声（latch 在回放后为空），只喂 c2 侧
+		var sigs: Array = [SignalBus.make_signal("noise", "p", 400.0, 0.0, 1.0, "step")]
+		if t < 900:
+			sigs.append(SignalBus.make_signal("noise", "p", 0.0, 0.0, 1.0, "step"))
+		_tick_with(engine, bus, t, rng, sigs)
 	var replays_after_30s: Array = []
 	for e in engine.signal_log:
 		if str(e.get("kind", "")) == "replay":
@@ -244,19 +254,22 @@ func _test_out_of_area_decay() -> void:
 	engine.set_instance_position("echo1", 1000.0, 0.0)
 	for t in range(21, 181):
 		_tick_with(engine, bus, t, rng, [SignalBus.make_signal("noise", "p", 1000.0, 0.0, 1.0, "step")])
+	# 脱离 5s 宽限（150 tick）后进入 active=false：以 tick=180 的 latch 为冻结基准
 	var st: Dictionary = engine.get_instance_state("echo1")
-	var recorded_frozen: int = st["recorded"].size()
 	var active_after_out: bool = bool(st.get("active", true))
+	var rec_tick_frozen: int = int(st.get("recorded_latest", {}).get("tick", -1))
 	for t in range(181, 201):
 		_tick_with(engine, bus, t, rng, [SignalBus.make_signal("noise", "p", 1000.0, 0.0, 1.0, "step")])
-	var recorded_still_frozen: int = engine.get_instance_state("echo1")["recorded"].size()
+	var rec_tick_still: int = int(engine.get_instance_state("echo1").get("recorded_latest", {}).get("tick", -1))
 	_expect(not active_after_out, "脱离区域 5s 后停止触发（active=false）")
-	_expect(recorded_still_frozen == recorded_frozen, "脱离区域期间不再记录声音（%d == %d）" % [recorded_still_frozen, recorded_frozen])
+	_expect(rec_tick_still == rec_tick_frozen and rec_tick_frozen > 20 and rec_tick_frozen < 181,
+		"脱离区域 5s 宽限后不再记录声音（recorded tick %d == %d）" % [rec_tick_still, rec_tick_frozen])
 	engine.set_instance_position("echo1", 0.0, 0.0)
 	_tick_with(engine, bus, 201, rng, [SignalBus.make_signal("noise", "p", 0.0, 0.0, 1.0, "step")])
 	var st_back: Dictionary = engine.get_instance_state("echo1")
-	_expect(bool(st_back.get("active", false)) and st_back["recorded"].size() > 0,
-		"回到区域后恢复触发与记录（active=%s recorded=%d）" % [str(st_back.get("active", false)), st_back["recorded"].size()])
+	var rec_tick_back: int = int(st_back.get("recorded_latest", {}).get("tick", -1))
+	_expect(bool(st_back.get("active", false)) and rec_tick_back == 201,
+		"回到区域后恢复触发与记录（active=%s recorded_tick=%d）" % [str(st_back.get("active", false)), rec_tick_back])
 
 
 func _run_scenario(seed_value: int, variant: int = 0) -> Array:

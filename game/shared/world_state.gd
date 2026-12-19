@@ -17,6 +17,8 @@ const FIELD_PLAYER = ["id", "x", "y", "angle", "healthBand", "flashlightOn", "ca
 const FIELD_ENEMY = ["id", "x", "y", "alertBand"]
 const FIELD_ITEM = ["id", "x", "y", "surface", "carriedBy"]
 const INTERNAL_ITEM_FIELDS = ["carriedBy"]
+# Sprint2：玩家速度乘数（负重/浮石等模拟层内部字段；不进公共 payload，serialize 按 FIELD_PLAYER 过滤）。
+const INTERNAL_PLAYER_FIELDS = ["speedMult"]
 const FIELD_LIGHT = ["id", "x", "y", "angle", "coneDeg", "range", "on", "intensity", "kind"]
 const FIELD_MISSION = ["id", "progress", "extractionOpen", "countdown"]
 const FIELD_COLLIDER = ["x", "y", "w", "h"]
@@ -52,6 +54,7 @@ static func make_player(id: String, x: float, y: float) -> Dictionary:
 		"healthBand": 2,  # 粗档 0..2，协议不允许精确血量。
 		"flashlightOn": false,
 		"carrying": [],
+		"speedMult": 1.0,  # 内部字段（INTERNAL_PLAYER_FIELDS），不进网络 payload。
 	}
 
 
@@ -134,6 +137,8 @@ static func validate(data: Dictionary) -> Array:
 					continue
 				if not (field in allowed):
 					if section_name == "items" and (field in INTERNAL_ITEM_FIELDS):
+						continue
+					if section_name == "players" and (field in INTERNAL_PLAYER_FIELDS):
 						continue
 					errors.append("unknown field in %s: %s" % [str(section_name), str(field)])
 	var mission: Dictionary = data.get("mission", {})

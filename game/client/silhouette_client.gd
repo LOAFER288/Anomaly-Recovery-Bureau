@@ -161,7 +161,7 @@ func _tick_actor() -> void:
 	elif actor_phase == "cooldown_wait":
 		if acks.has(450 + gesture_index):
 			gesture_index += 1
-			next_allowed_tick = last_valid_send_tick + 12
+			next_allowed_tick = last_valid_send_tick + 16  # 冷却 15 ticks + 1（graybox spec §9.2）
 			actor_phase = "gesture_send"
 	elif actor_phase == "invalid_send":
 		if server_tick >= next_allowed_tick:

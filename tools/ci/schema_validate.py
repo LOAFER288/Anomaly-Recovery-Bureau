@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 # ---- 从 docs/protocol.md 抄录的协议契约镜像（改动必须同步 protocol.gd + 版本号）----
-CANONICAL_PROTOCOL_VERSION = 1
+CANONICAL_PROTOCOL_VERSION = 2
 
 CANONICAL: dict[str, tuple[str, ...]] = {
     "FIELD_INPUT": ("t", "seq", "tick", "moveX", "moveY", "aimX", "aimY", "flags"),
@@ -43,10 +43,13 @@ CANONICAL: dict[str, tuple[str, ...]] = {
     "FIELD_ACK": ("t", "id", "ok", "reason", "tick", "extractionId"),
     "FIELD_SETTLEMENT": (
         "extractionId", "sessionId", "missionId", "recovered", "penalties",
-        "total", "durabilityChanges", "serverTime",
+        "total", "durabilityChanges", "serverTime", "unlocks",
     ),
     "FIELD_SETTLEMENT_RECOVERED": ("itemId", "value"),
     "FIELD_SETTLEMENT_PENALTY": ("reason", "value"),
+    "INTENT_KINDS": ("recover", "extract", "transfer", "toggleLight", "gesture", "drop"),
+    "NOISE_KINDS": ("step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue"),
+    "LIGHT_KINDS": ("flashlight", "fluorescent", "emergency"),
 }
 
 FORBIDDEN_FIELDS = {"anomalyType", "alertValue", "healthExact", "类型", "血量精确值"}
