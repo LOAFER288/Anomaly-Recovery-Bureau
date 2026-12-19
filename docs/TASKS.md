@@ -160,3 +160,16 @@
 | S6-3 | 彩排调度器 + 断言器：`tests/integration/tenplayer_rehearsal.py`（按 seed_book 3 波并发、线程/进程管理、超时回收、收尾清理 req 文件）+ `tenplayer_check.py`（32 条断言）+ `run_tenplayer_rehearsal.sh` | ✅ | `--mode=standard` **32/32 PASS**，总墙钟 968.6s；三波 323.47/322.73/322.42s；26 人次全部撤离落账、rows 1..26、账本 26 行合计 772、解锁 6 昵称、后续 150 登录 9 人次；报告 `playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`。轨迹：调试 quick 2 轮 → standard 第 1 轮 18/32（readonly 失败）→ 第 2 轮 23/32（断言器误设共用 xid）→ 修断言器后同一输出目录复核 32/32 |
 | S6-4 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **19 步 696s 全绿**（新增 settle_contention 5s；settle_async 28s / settle_timeout 58s / exit_guard 32s / e2e 155s 96/96 / ws_transport 138s / fullroom 168s 25/25 / reconnect 38s 17/17）；`ci.yml` 增 settle_contention（彩排 ~16 分钟不入 CI）；DECISIONS ADR-014、README、ROADMAP、engine-ref §16（K28–K32）、playtest/README §8、本表、工作日志同步 |
 | S6-5 | 遗留（S7 候选） | ⏳ | **10 人外部真人试玩（阶段④ Go/No-Go，唯一须用户组织）**：材料已就绪（`playtest/seed_book.md`、`playtest/README.md` §7）；彩排为 bot + `--enemy-count=0` + 同机进程；`settle.py` 重试仅缓解 Windows WAL 竞争；听伥下 10 人并发/跨物理机/`wss` 未测；AI 专家团 S5 既有遗留（看门狗无法杀 python、`hello` 同步读 unlocks、OS 级关窗、潮期听感调平、CI runner 实跑、Firefox/Safari/移动端） |
+
+---
+
+## Sprint7：服务端主路径去阻塞收口（异步入房 + 旁路进程级硬超时）（2026-12-19）
+
+> 依据：产品负责人「我上哪找 10 名玩家真人试玩去？……直接开发下一阶段！」——阶段④的 10 名外部真人不可得，按长期授权不等真人、按最优判断推进开发：把 S5-5/S6-5 反复遗留的两条服务端主路径阻塞清掉。决策：ADR-015。**无协议/线格式变更**（`PROTOCOL_VERSION=2` 不变）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S7-1 | 入房读档异步化：`profile_unlocks` 读取移出 tick（`JOIN_DEFER`→工作线程→`_poll_pending_hellos`→`JOIN_RESUME`/`JOIN_ASYNC_DONE`；等待中掉线 `JOIN_CANCELLED`；`_finish` 等 pending 清空）；删除 `_load_profile_unlocks`/`_run_sidecar` | ✅ | `run_join_async_poc.sh` **15/15 PASS**（vet 延迟 1s 读档期间 late2 完成入房，`DEFER 23 < late2 JOIN 75 < RESUME 81`；vet welcome 150 / late2 100；vet2 掉线取消无 JOIN；`DONE tick=240 reason=tick_limit`）；ADR-015 |
+| S7-2 | 旁路进程级硬超时守卫：`tools/persistence/sidecar_guard.py`（`Popen`+`communicate(timeout)`，超时 `kill` 返回 `guard_timeout after Ts (sidecar killed)`；透传输出/退出码）；服务端 `--sidecar-guard` / `--sidecar-guard-timeout-s`（默认看门狗+2s，0 关闭）；settle/unlock_grant/unlocks 统一外包 | ✅ | `run_sidecar_guard_poc.sh` **13/13 PASS**（G1 守卫 1.5s 先杀：探针 SETTLED `settleError=guard_timeout after 1.5s (sidecar killed)`、墙钟 15525ms、`SETTLE_ERROR` 1 条、无 `SETTLE_TIMEOUT`、账本 0 行；G2 守卫关闭回纯看门狗）；`run_settle_timeout_poc.sh` 17/17（场景 B 改判为守卫 kill 后 `SETTLE_TIMEOUT_DONE 523` ∈ (452, 751)）；ADR-015 |
+| S7-3 | 回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **21 步 750s 全绿**（新增 join_async 10s、sidecar_guard 55s）；10 人彩排 `--mode=standard` **32/32 PASS**（总墙钟 971.3s，323.98/323.89/323.24s 三波）；`ci.yml` 增 join_async / sidecar_guard 两步（runner 未实跑）；ADR-015、README、ROADMAP、engine-ref §17、本表、工作日志同步 |
+| S7-4 | 遗留（S8 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（唯一必须真人的验收项；材料见 `playtest/`）；`--enemy-count=1`（听伥）下多人/满员压测与 bot 躲敌；同时断线/宽限过期风暴压测；`wss` 线上反代部署与 HTTPS 实测；Firefox/Safari/移动端实加载；潮期内部重播听感调平（需真人或可听化代理）；OS 级点关闭按钮/Web 关闭标签文案；GitHub Actions runner 实跑；guard 在低配机延迟标定 |

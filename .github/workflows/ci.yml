@@ -90,6 +90,10 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_settle_timeout_poc.sh
+      - name: 回归：旁路进程级硬超时守卫（S7-2，guard 先于看门狗 kill 挂起进程 + 守卫可关闭，13 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_sidecar_guard_poc.sh
       - name: 回归：共用账本并发落账（S6-2，26 并发 settle ×3 轮 + 幂等重放 + 并发 unlock_grant，8 条断言）
         run: |
           set -e
@@ -116,6 +120,10 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_unlock_persist_poc.sh
+      - name: 回归：入房读档异步化（S7-1，慢读档代理：读档不阻塞 tick + 等待期掉线取消，15 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_join_async_poc.sh
       - name: 回归：WebSocket 传输通道（S3-3 / D2'，server --transport=ws + bot 完整结算局）
         run: |
           set -e

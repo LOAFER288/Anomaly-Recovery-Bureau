@@ -253,3 +253,28 @@
   - 该轮首次断言 23/32：9 个多人场次全部卡在断言器自身 bug——误以为「同 tick 全员登载共用一个 `extractionId`」，而实际是逐会话 `x_<sessionId>_<tick>_<seq>`（`EXTRACT` 日志行只打印发起者自己的 xid；服务端/账本/机器人报告均正确）。修正断言器为逐人校验「行内 xid 以 `x_<本人 sessionId>_<EXTRACT tick>_` 开头且等于本人 `settled.extractionId`、发起者行内 xid 等于 `EXTRACT` 行 xid」后，对**同一输出目录**复核 **32/32 PASS**（未重跑整局）。归档：`playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`。
   - 排期/并发/账本/解锁/种子设计全链路由此跑通；真人场次直接按 `playtest/seed_book.md` 与 `playtest/README.md` §7 执行。
 - **未验证 / 风险**：**彩排不是、也不能替代 §8.4 的 10 名外部真人 Go/No-Go**（bot 不做 `DEC-*` 决策、不填问卷，#3/#4/#5/#6 后半/#7 仍无真人数据）；彩排关闭听伥（`--enemy-count=0`）、同机进程并发（未跨物理机/未走公网），Web/`wss` 未纳入；`settle.py` 重试是对 Windows WAL readonly/locked 竞争的应用层缓解而非根治，若 12 次退避（合计约 2.3s）仍耗尽则该场照样降级 `SETTLE_ERROR`；CI runner 未实跑。
+
+### ADR-015：S7-1 入房读档异步化 + S7-2 旁路进程级硬超时守卫
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint7）
+- **问题**（ADR-011/013/014 遗留的两条服务端主路径阻塞）：
+  1. `_handle_hello` 在 tick 回调内同步 `OS.execute("python", settle.py unlocks)` 读 `profile_unlocks`（每个有昵称的新玩家入房阻塞主线程 ~0.1–0.6s，多人同刻进房逐个排队，拖慢 30Hz 全房间）。
+  2. 看门狗（ADR-011）只能「主线程不再等」：挂起的 python 进程仍活着并占着 WorkerThreadPool 线程与 `_sidecar_mutex`，其后所有结算任务排队并逐个超时降级；进程退出前无法回收。
+- **决策**：
+  - **S7-1 异步入房**：`_handle_hello` 只做校验；重连（未过期令牌 + `sim.import_player` 成功）与空昵称新入房保持同步（不读库）。有昵称的新入房：容量预检（`session_order + grace + _pending_hellos ≥ MAX_CLIENTS` → `JOIN_REJECT full`）→ 主线程写 `unlocks` 请求文件 → `WorkerThreadPool.add_task` 线程 `_exec_sidecar_raw` → 记 `_pending_hellos[peer_id]={peer,nickname,token,job,task_id,box,hello_tick,cancelled}` 并打 `JOIN_DEFER peer= nick= job= tick=`。
+    - `_poll_pending_hellos()` 每 tick 在 `_expire_grace` 后、`_poll_settle_jobs` 前收割：任务完成才 `wait_for_task_completion` 恰好一次 → `JOIN_RESUME peer= nick= job= tick= waited_ticks=` → `_complete_new_join`（此时才 `_alloc_session_id`/`sim.add_player`/应用 `battery_pack` 电量 100→150/打 `PROFILE`/`JOIN`）→ `JOIN_ASYNC_DONE session= peer= nick= waited_ticks=`。公共尾部抽为 `_join_online`（welcome→roomStatic→state、`JOIN`/`REJOIN_OK` 日志格式不变）。
+    - 取消与边界：pending 中 `PEER_DISCONNECTED` → `cancelled=true`，任务完成后 `JOIN_CANCELLED … waited_ticks=`（不分配 session）；pending 期间非 hello 包静默忽略；pending 中重复 hello → `AUDIT duplicateHello`；`_finish` 在 `_settle_jobs` 或 `_pending_hellos` 非空时转 `_finish_reason_pending`，`_drain_pending_finish` 等两者皆空，待收尾期间完成的 pending 记 `JOIN_CANCELLED`。
+    - 删除 `_load_profile_unlocks` / `_run_sidecar`：tick 路径不再有同步 sidecar 调用；`PERSIST_ERROR`/`PROFILE_ERROR` 文本口径保留（读档失败按无解锁处理）。
+  - **S7-2 进程级硬超时守卫** `tools/persistence/sidecar_guard.py`：`--timeout-s T -- <sidecar 命令…>`；`Popen([sys.executable, *cmd])` + `communicate(timeout=T)`；正常或业务失败原样透传子进程 stdout+stderr（原始字节，等价 `OS.execute(..., read_stderr=true)` 合并输出）与退出码；超时 `kill()` 后向 stdout 打 `{"ok":false,"error":"guard_timeout after <T>s (sidecar killed)","code":-9,"killed":true}` 并 exit 0（服务端按普通失败结果处理）。服务端 `--sidecar-guard=<py>`（默认 `res://tools/persistence/sidecar_guard.py`）、`--sidecar-guard-timeout-s=<float>`（默认 = `_settle_timeout_s + 2.0`，即默认 12s；`0` 关闭；显式给出打 `TEST_OVERRIDE sidecar_guard_timeout_s=`）；`_guard_args` 包裹 settle / unlock_grant / unlocks 三类命令，阈值 ≤0 或脚本缺失时原样直调。
+  - **默认行为变化（有意）**：默认开启守卫后，`--settle-timeout-s=1` 的挂起场景由 3s 守卫 kill 子进程 → 孤儿任务在 `PHASE_SETTLED` 之后、`DONE` 之前完成并被回收（`SETTLE_TIMEOUT_DONE` 出现，不再遗留到进程退出）；`run_settle_timeout_poc.sh` 场景 B 的断言相应更新（`DONE tick=751` 不变）。无协议/线格式变更。
+- **证据**：
+  - `tests/integration/run_join_async_poc.sh` → **15/15 PASS**（夹具 `sidecar_slow_proxy.py` 只对 vet/vet2 的 `unlocks` 延迟 1000ms；`unlock_join_probe.gd` 增 `--drop-after-ms`）：vet `JOIN_DEFER tick=23 → JOIN_RESUME tick=81 waited_ticks=58`（`RESUME=DEFER+waited`）；等待期间 late2 完成入房 `JOIN tick=75` 严格落在 (23, 81) → 读档不阻塞 tick；vet `welcome batteryInit=150` / `PROFILE unlocks=["battery_pack"]`，late2=100；vet2 读档中掉线 → `JOIN_CANCELLED`（无 JOIN 行），本局 JOIN 恰 2 条；`DONE tick=240 reason=tick_limit` rc=0；日志无 `AUDIT/PERSIST_ERROR/PROFILE_ERROR/SETTLE_ERROR/SCRIPT ERROR`；账本 0 行。
+  - `tests/integration/run_sidecar_guard_poc.sh` → **13/13 PASS**（夹具 `sidecar_hang_proxy.py`）：G1（看门狗 10s、守卫 1.5s、挂起 30s）探针 `SETTLED … settleError=guard_timeout after 1.5s (sidecar killed)`、探针墙钟 15525ms（<20s；无守卫走 10s 看门狗需 ≈23–24s）、`SETTLE_ERROR` 恰 1 条 `detail=guard_timeout after 1.5s (sidecar killed)`、无 `SETTLE_TIMEOUT/SETTLE_TIMEOUT_DONE`（任务按普通失败完成，未进孤儿表）、账本 0 行、`PHASE_SETTLED 476 → DONE 775`；G2（`--sidecar-guard-timeout-s=0`、看门狗 1s、挂起 4s）回到纯看门狗路径：`SETTLE_TIMEOUT` + `SETTLE_TIMEOUT_DONE` + `settleError=sidecar_timeout after 1.0s`，无 `guard_timeout`。
+  - `run_settle_timeout_poc.sh` **17/17 PASS**（场景 A 不变；场景 B 改判为守卫 kill 后 `SETTLE_TIMEOUT_DONE tick=523` 介于 `PHASE_SETTLED 452` 与 `DONE 751` 之间）；`run_unlock_persist_poc.sh`（ops 12/12 + 探针 vet=150 / rookie=100）、`run_settle_async_poc.sh` 8/8、`run_reconnect_poc.sh` 17/17 均 PASS。
+  - `run_all.sh` **21 步 750s 全绿**（新增 join_async 10s、sidecar_guard 55s；e2e 149s 96/96、fullroom 167s 25/25、ws_transport、settle_contention 5s 等不受影响）；`run_tenplayer_rehearsal.sh --mode=standard` **32/32 PASS**（总墙钟 971.3s）——10 人 15 场在新入房路径与默认守卫下复跑全绿，报告已更新 `playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`。
+- **未验证 / 风险**：
+  - 异步入房后 `sessionId` 与徽记按「读档完成顺序」分配（非 hello 到达顺序），同刻进房的昵称↔序号不再固定；现有断言（e2e/fullroom/tenplayer）只依赖「互异 + 集合」故不受影响，真人对序号无感。
+  - 守卫使每次 sidecar 调用多一层 python 进程（guard → 真实脚本）；入房/结算单次墙钟开销上升（测试机 guard+代理+settle 三进程 ≈0.9s，生产两进程约 0.6s），但都在主线程之外。低配机上的启动延迟未标定。
+  - guard 只 kill 直接子进程，不杀孙进程（当前 `settle.py` 与测试夹具都不 fork）；`OS.execute` 仍无超时——若 guard 自身卡死，退化为看门狗降级 + 孤儿回收（旧路径），进程退出时由引擎清理线程。
+  - `_pending_hellos` 与空昵称同步入房共用 `MAX_CLIENTS` 上限时存在窄窗口：同步空昵称入房不占 pending 坑（仅 `_alloc_session_id` 计数），极端并发下 pending 完成时可能 `JOIN_REJECT full`（不崩溃、不发 welcome）；正常客户端都有昵称，未做专项压测。
+  - CI 新增 join_async / sidecar_guard 两步（GitHub runner 仍未实跑）。

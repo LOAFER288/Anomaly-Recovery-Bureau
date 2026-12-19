@@ -84,3 +84,14 @@
   - S6-3 彩排调度器/断言器：`run_tenplayer_rehearsal.sh --mode=standard` **32/32 PASS**（总墙钟 968.6s；26 人次全部撤离落账、`rows` 1..26、账本合计 772、解锁 6 昵称、后续场次 `batteryInit=150` 登录 9 人次），报告 `playtest/rehearsals/2026-12-19_tenplayer_rehearsal.md`。
   - S6-4 总回归 `run_all.sh` **19 步 696s 全绿**；`ci.yml` 增 settle_contention；文档同步（ADR-014、README、TASKS、engine-ref §16、playtest/README §8）。
 - **下一关卡不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（`docs/gdd/graybox-mvp-spec.md` §8）——主持材料已备齐（`playtest/seed_book.md` + `playtest/README.md` §7），待产品负责人组织；其余按授权继续。
+
+---
+
+## 2026-12-19 再更新（Sprint7：服务端主路径去阻塞收口）
+
+- 产品负责人指示「我上哪找 10 名玩家真人试玩去？……直接开发下一阶段！」——不等外部真人组织，按长期授权继续推进；本轮清掉 S5/S6 反复遗留的两条服务端主路径阻塞（**无协议/线格式变更**）。
+- **Sprint7 ✅（ADR-015）**：
+  - S7-1 入房读档异步化：`profile_unlocks` 读取移出 30Hz tick（`JOIN_DEFER` → WorkerThreadPool → `_poll_pending_hellos` → `JOIN_RESUME`/`JOIN_ASYNC_DONE`；等待中掉线 `JOIN_CANCELLED`；`_finish` 等 pending 清空）——`run_join_async_poc.sh` **15/15 PASS**。
+  - S7-2 旁路进程级硬超时守卫：`tools/persistence/sidecar_guard.py`（超时 `kill` 子进程并返回 `guard_timeout after Ts (sidecar killed)`；透传输出/退出码），服务端默认开启（阈值=看门狗+2s，`--sidecar-guard-timeout-s=0` 可关）——`run_sidecar_guard_poc.sh` **13/13 PASS**；`run_settle_timeout_poc.sh` 17/17（场景 B 改判为守卫 kill 后 `SETTLE_TIMEOUT_DONE` 介于 PHASE_SETTLED 与 DONE 之间）。
+  - S7-3 总回归 `run_all.sh` **21 步 750s 全绿**；10 人彩排 `--mode=standard` **32/32 PASS**（971.3s）保绿；`ci.yml` 增两步；文档同步（ADR-015、README、TASKS、engine-ref §17）。
+- **下一关卡仍不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（材料就绪、待组织）；S8 候选：听伥（`--enemy-count=1`）多人压测与 bot 躲敌行为、同时断线/宽限过期风暴、`wss` 线上反代部署、Firefox/Safari/移动端、潮期听感调平、CI runner 实跑、guard 低配机延迟标定。

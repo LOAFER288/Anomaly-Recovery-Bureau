@@ -14,6 +14,9 @@ var peer: MultiplayerPeer
 var transport_mode: String = "enet"
 var elapsed: float = 0.0
 var done: bool = false
+# S7-1：--drop-after-ms=N —— 发出 hello 后 N 毫秒主动断线退出（模拟读档等待期间掉线；默认 0 关闭）。
+var drop_after_ms: int = 0
+var hello_sent_ms: int = 0
 
 
 func _initialize() -> void:
@@ -27,6 +30,8 @@ func _initialize() -> void:
 			nickname = text.substr(11)
 		elif text.begins_with("--transport="):
 			transport_mode = text.substr(12)
+		elif text.begins_with("--drop-after-ms="):
+			drop_after_ms = int(text.substr(16))
 	api = SceneMultiplayer.new()
 	api.set_root_path(NodePath("/root"))
 	api.peer_packet.connect(_on_packet)
@@ -55,6 +60,7 @@ func _initialize() -> void:
 func _on_connected() -> void:
 	var hello: Dictionary = {"t": "hello", "protocolVersion": 2, "nickname": nickname}
 	api.send_bytes(JSON.stringify(hello).to_utf8_buffer(), 1, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+	hello_sent_ms = Time.get_ticks_msec()
 
 
 func _on_packet(_from: int, bytes: PackedByteArray) -> void:
@@ -76,6 +82,13 @@ func _process(delta: float) -> bool:
 		return true
 	elapsed += delta
 	api.poll()
+	if drop_after_ms > 0 and hello_sent_ms > 0 and Time.get_ticks_msec() - hello_sent_ms >= drop_after_ms:
+		done = true
+		print("[PROBE] DROP nickname=", nickname)
+		if api.multiplayer_peer != null:
+			api.multiplayer_peer.close()
+		quit(0)
+		return true
 	if elapsed > 10.0:
 		done = true
 		print("[PROBE] TIMEOUT nickname=", nickname)

@@ -13,8 +13,7 @@
 #   事件：recovered / extracted / settled / notice；noise 在 state.noises（仅声学属性）。
 # 说明：roomStatic 扩展 rooms/colliders/extraction/size（协议字段同步，PROTOCOL_VERSION=2 未变）；
 #   intents.gd 旧 PoC 保留不动；本文件自含意图校验（沿用原因码风格 outOfRange/cooldown/notOwner/invalidState/rateLimited）。
-#   settle.py 同步子进程调用仍在 tick 内（灰盒可接受；正式版移后台/线程见 TODO）。
-# TODO(engineering-lead, S3)：跨局昵称解锁持久化（battery_pack 初始电量 150）目前只做进程内单局返回，未接账号存储。
+#   S4-2 起 settle.py 已移出 tick（WorkerThreadPool 异步）；S7-1 起入房读 profile_unlocks 也异步（tick 内无同步子进程调用）。
 
 extends SceneTree
 
@@ -41,6 +40,11 @@ var battery_init_opt: float = -1.0
 var db_path: String = ""
 var settle_script_path: String = ""
 var enemy_count_opt: int = -1
+# S7-2：旁路进程级硬超时守卫（tools/persistence/sidecar_guard.py 包在 settle.py 外侧，超时 kill 子进程）。
+var sidecar_guard_path: String = ""
+var sidecar_guard_timeout_opt: float = -1.0
+var _sidecar_guard_timeout_s: float = 0.0
+const SIDECAR_GUARD_GRACE_S: float = 2.0   # 守卫阈值 = 看门狗阈值 + 2s（默认 10→12s），保证先走看门狗降级路径
 
 var sim
 var sil
@@ -61,6 +65,9 @@ var _settle_timeout_s: float = BAL.SETTLE_TIMEOUT_S
 var _settle_timeouts: int = 0
 var _orphan_settle_tasks: Array = []
 var _battery_init: float = BAL.FLASHLIGHT_BATTERY_INIT
+# S7-1：异步入房——按昵称读 profile_unlocks 的 pending hello（peer_id -> {peer, nickname, token, job, task_id, box, hello_tick, cancelled}）
+var _pending_hellos: Dictionary = {}
+var _hello_job_seq: int = 0
 
 var peer_to_session: Dictionary = {}
 var session_to_peer: Dictionary = {}
@@ -117,10 +124,22 @@ func _initialize() -> void:
 			enemy_count_opt = int(text.substr(14))
 		elif text.begins_with("--session-start="):
 			session_start_opt = int(text.substr(16))
+		elif text.begins_with("--sidecar-guard="):
+			sidecar_guard_path = text.substr(16)
+		elif text.begins_with("--sidecar-guard-timeout-s="):
+			sidecar_guard_timeout_opt = float(text.substr(26))
 	if db_path == "":
 		db_path = OS.get_temp_dir().path_join("arb_raid_room/settle.sqlite3")
 	if settle_script_path == "":
 		settle_script_path = ProjectSettings.globalize_path("res://tools/persistence/settle.py")
+	if sidecar_guard_path == "":
+		sidecar_guard_path = ProjectSettings.globalize_path("res://tools/persistence/sidecar_guard.py")
+	if sidecar_guard_timeout_opt >= 0.0:
+		_sidecar_guard_timeout_s = sidecar_guard_timeout_opt
+	elif _settle_timeout_s > 0.0:
+		_sidecar_guard_timeout_s = _settle_timeout_s + SIDECAR_GUARD_GRACE_S
+	else:
+		_sidecar_guard_timeout_s = 0.0
 	if battery_init_opt > 0.0:
 		_battery_init = battery_init_opt
 	if session_start_opt > 0:
@@ -177,6 +196,8 @@ func _initialize() -> void:
 		print("[SERVER] TEST_OVERRIDE enemy_count=", enemy_count_opt, " (default ", BAL.ENEMY_COUNT, ")")
 	if _settle_timeout_s != BAL.SETTLE_TIMEOUT_S:
 		print("[SERVER] TEST_OVERRIDE settle_timeout_s=", _settle_timeout_s)
+	if sidecar_guard_timeout_opt >= 0.0:
+		print("[SERVER] TEST_OVERRIDE sidecar_guard_timeout_s=", _sidecar_guard_timeout_s)
 
 
 # =========================================================================
@@ -190,6 +211,10 @@ func _on_peer_connected(peer_id: int) -> void:
 func _on_peer_disconnected(peer_id: int) -> void:
 	var sid: String = str(peer_to_session.get(peer_id, ""))
 	print("[SERVER] PEER_DISCONNECTED peer=", peer_id, " session=", sid)
+	if _pending_hellos.has(peer_id):
+		# S7-1：读档中掉线——标记取消，任务完成后由 _poll_pending_hellos 回收并 JOIN_CANCELLED（不分配 session）。
+		_pending_hellos[peer_id]["cancelled"] = true
+		return
 	if sid == "":
 		return
 	peer_to_session.erase(peer_id)
@@ -236,6 +261,9 @@ func _on_peer_packet(peer_id: int, bytes: PackedByteArray) -> void:
 	if t == "hello":
 		_handle_hello(peer_id, data)
 		return
+	if _pending_hellos.has(peer_id):
+		# S7-1：读档中的连接尚未分配 session；welcome 之前到达的其他包直接忽略（不刷 AUDIT）。
+		return
 	var sid: String = str(peer_to_session.get(peer_id, ""))
 	if sid == "":
 		print("[SERVER] AUDIT unknownPeer peer=", peer_id, " t=", t)
@@ -249,7 +277,7 @@ func _on_peer_packet(peer_id: int, bytes: PackedByteArray) -> void:
 
 
 func _handle_hello(peer_id: int, data: Dictionary) -> void:
-	if peer_to_session.has(peer_id):
+	if peer_to_session.has(peer_id) or _pending_hellos.has(peer_id):
 		print("[SERVER] AUDIT duplicateHello peer=", peer_id)
 		return
 	var pv: int = int(data.get("protocolVersion", -1))
@@ -259,51 +287,121 @@ func _handle_hello(peer_id: int, data: Dictionary) -> void:
 		return
 	var nickname: String = str(data.get("nickname", "guest")).substr(0, 24)
 	var token: String = str(data.get("rejoinToken", ""))
-	var sid: String = ""
-	var restored: bool = false
+	# 重连（未过期令牌 + 停放快照可恢复）：不读库、同步恢复。
 	if token != "" and token_to_session.has(token):
 		var tsid: String = str(token_to_session[token])
 		if grace.has(tsid) and tick < int(grace[tsid].get("deadline_tick", -1)):
 			var rec: Dictionary = grace[tsid]
 			if sim.import_player(tsid, rec["snap"]):
-				sid = tsid
-				restored = true
 				grace.erase(tsid)
 				if not nickname.is_empty():
-					session_info[sid]["nickname"] = nickname
-				# 恢复在线标记
-		else:
-			if not grace.has(tsid):
-				# 过期/无效令牌：清理后按新玩家处理
-				token_to_session.erase(token)
-	if not restored:
-		sid = _alloc_session_id()
-		if sid == "":
-			print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=full")
-			_send_json(peer_id, {"t": Protocol.MSG_NOTICE, "level": "warn", "text": "room full"})
-			return
-		var add: Dictionary = sim.add_player(sid)
-		if not bool(add.get("ok", false)):
-			print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=", str(add.get("reason", "")))
-			return
-		# S3-2：按昵称取跨局解锁（profile_unlocks），battery_pack → 初始电量 100→150。
-		if not nickname.is_empty():
-			var prof: Dictionary = {}
-			for u in _load_profile_unlocks(nickname):
+					session_info[tsid]["nickname"] = nickname
+				_join_online(peer_id, tsid, nickname, str(session_info[tsid].get("token", token)), true)
+				return
+		elif not grace.has(tsid):
+			# 过期/无效令牌：清理后按新玩家处理
+			token_to_session.erase(token)
+	# S7-1：新玩家入房需要按昵称读跨局解锁（profile_unlocks）。读库是 sqlite sidecar 子进程调用，
+	#   同步跑会卡住 30Hz tick（多人同刻进房会排队阻塞）→ 非空昵称的新入房改走异步：
+	#   主线程写请求文件 → WorkerThreadPool 线程读库 → 主线程 _poll_pending_hellos 完成入房。
+	#   空昵称（无档案可读）保持同步。
+	if nickname == "":
+		_complete_new_join(peer_id, nickname, token, {}, -1)
+		return
+	# 容量预检：在线 + 宽限停放 + 正在读档的 pending 都占坑（读档完才分配 sid）。
+	if session_order.size() + grace.size() + _pending_hellos.size() >= MAX_CLIENTS:
+		print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=full")
+		_send_json(peer_id, {"t": Protocol.MSG_NOTICE, "level": "warn", "text": "room full"})
+		return
+	var req_path: String = _write_sidecar_request({"op": "unlocks", "nickname": nickname})
+	if req_path == "":
+		print("[SERVER] PERSIST_ERROR rc=-2 out=cannot write request file")
+		_complete_new_join(peer_id, nickname, token, {"ok": false, "error": "cannot write request file", "code": -2}, -1)
+		return
+	_hello_job_seq += 1
+	var hjid: int = _hello_job_seq
+	var box: Dictionary = {"unlocks": null}
+	var exec_args: PackedStringArray = _guard_args(PackedStringArray([settle_script_path, "--db", db_path, "--json-file", req_path]))
+	var tid: int = WorkerThreadPool.add_task(func() -> void:
+		box["unlocks"] = _exec_sidecar_raw(exec_args)
+	, false, "arb_profile_%d" % hjid)
+	_pending_hellos[peer_id] = {
+		"peer": peer_id, "nickname": nickname, "token": token, "job": hjid,
+		"task_id": tid, "box": box, "hello_tick": tick, "cancelled": false,
+	}
+	print("[SERVER] JOIN_DEFER peer=", peer_id, " nick=", nickname, " job=", hjid, " tick=", tick)
+
+
+func _poll_pending_hellos() -> void:
+	# S7-1：收割异步读档的入房请求（只对已完成任务 wait_for_task_completion 恰好一次）。
+	if _pending_hellos.is_empty():
+		return
+	var peers: Array = _pending_hellos.keys()
+	peers.sort()
+	for peer_v in peers:
+		var peer: int = int(peer_v)
+		if not _pending_hellos.has(peer):
+			continue
+		var ent: Dictionary = _pending_hellos[peer]
+		var tid: int = int(ent.get("task_id", -1))
+		if tid >= 0 and not WorkerThreadPool.is_task_completed(tid):
+			continue
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+		_pending_hellos.erase(peer)
+		var waited: int = tick - int(ent.get("hello_tick", tick))
+		var nick: String = str(ent.get("nickname", ""))
+		if bool(ent.get("cancelled", false)) or _finish_reason_pending != "":
+			print("[SERVER] JOIN_CANCELLED peer=", peer, " nick=", nick, " job=", int(ent.get("job", -1)),
+				" tick=", tick, " waited_ticks=", waited)
+			continue
+		print("[SERVER] JOIN_RESUME peer=", peer, " nick=", nick, " job=", int(ent.get("job", -1)),
+			" tick=", tick, " waited_ticks=", waited)
+		var box: Dictionary = ent.get("box", {})
+		var res_v: Variant = box.get("unlocks", null)
+		var res: Dictionary = res_v if res_v is Dictionary else {"ok": false, "error": "profile_result_missing", "code": -1}
+		_complete_new_join(peer, nick, str(ent.get("token", "")), res, waited)
+
+
+func _complete_new_join(peer_id: int, nickname: String, token: String, unlocks_res: Dictionary, waited_ticks: int) -> void:
+	# S7-1：新入房落位（空昵称同步 / 异步读档完成后由 _poll_pending_hellos 调用；waited_ticks>=0 表示异步路径）。
+	var sid: String = _alloc_session_id()
+	if sid == "":
+		print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=full")
+		_send_json(peer_id, {"t": Protocol.MSG_NOTICE, "level": "warn", "text": "room full"})
+		return
+	var add: Dictionary = sim.add_player(sid)
+	if not bool(add.get("ok", false)):
+		print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=", str(add.get("reason", "")))
+		return
+	# S3-2：按昵称取跨局解锁（profile_unlocks），battery_pack → 初始电量 100→150。
+	if not nickname.is_empty():
+		var prof: Dictionary = {}
+		if bool(unlocks_res.get("ok", false)):
+			for u in unlocks_res.get("unlocks", []):
 				prof[str(u)] = true
-			nickname_unlocks[nickname] = prof
-			if prof.has(BAL.UNLOCK_BATTERY_PACK_ID):
-				sim.apply_unlock_battery(sid, BAL.FLASHLIGHT_BATTERY_INIT_UNLOCKED)
-			print("[SERVER] PROFILE nick=", nickname, " unlocks=", prof.keys(),
-				" batteryInit=", float(sim.player_battery.get(sid, _battery_init)))
-		token = _make_token()
-		token_to_session[token] = sid
-		session_info[sid] = {"token": token, "nickname": nickname, "mark": int(add.get("identityMark", 0)), "joined_tick": tick}
-		sil.add_session(sid)
-		settled_sessions.erase(sid)
+		else:
+			print("[SERVER] PERSIST_ERROR rc=", unlocks_res.get("code", -1), " out=", str(unlocks_res.get("error", "")).substr(0, 300))
+			print("[SERVER] PROFILE_ERROR op=unlocks nick=", nickname, " detail=", str(unlocks_res.get("error", "")))
+		nickname_unlocks[nickname] = prof
+		if prof.has(BAL.UNLOCK_BATTERY_PACK_ID):
+			sim.apply_unlock_battery(sid, BAL.FLASHLIGHT_BATTERY_INIT_UNLOCKED)
+		print("[SERVER] PROFILE nick=", nickname, " unlocks=", prof.keys(),
+			" batteryInit=", float(sim.player_battery.get(sid, _battery_init)))
+	token = _make_token()
+	token_to_session[token] = sid
+	session_info[sid] = {"token": token, "nickname": nickname, "mark": int(add.get("identityMark", 0)), "joined_tick": tick}
+	sil.add_session(sid)
+	settled_sessions.erase(sid)
+	_join_online(peer_id, sid, nickname, token, false, waited_ticks)
+
+
+func _join_online(peer_id: int, sid: String, nickname: String, token: String, restored: bool, waited_ticks: int = -1) -> void:
 	if not session_info.has(sid):
 		# 理论上不会发生；防御
 		return
+	if waited_ticks >= 0:
+		print("[SERVER] JOIN_ASYNC_DONE session=", sid, " peer=", peer_id, " nick=", nickname, " waited_ticks=", waited_ticks)
 	session_info[sid]["connected"] = true
 	peer_to_session[peer_id] = sid
 	session_to_peer[sid] = peer_id
@@ -386,6 +484,7 @@ func _physics_process(delta: float) -> bool:
 		pass  # 保留节流日志位；关键事件单独打印
 
 	_expire_grace()
+	_poll_pending_hellos()
 	_poll_settle_jobs()
 	if _finished:
 		return false
@@ -614,15 +713,6 @@ func _settle_extraction(eres: Dictionary, carrying_before: Dictionary) -> void:
 		_enqueue_settle(summary, sid)
 
 
-func _load_profile_unlocks(nick: String) -> Array:
-	# S3-2：从 sqlite profile_unlocks 读取该昵称的已解锁项（跨局生效）；失败时按无解锁处理并打日志。
-	var res: Dictionary = _run_sidecar({"op": "unlocks", "nickname": nick})
-	if not bool(res.get("ok", false)):
-		print("[SERVER] PROFILE_ERROR op=unlocks nick=", nick, " detail=", str(res.get("error", "")))
-		return []
-	return res.get("unlocks", [])
-
-
 func _build_success_summary(sid: String, extraction_id: String, carried: Array, mission_complete: bool) -> Dictionary:
 	var recovered: Array = []
 	var sum: int = 0
@@ -675,7 +765,7 @@ func _build_failed_summary(sid: String, carried: Array) -> Dictionary:
 
 func _write_sidecar_request(request: Dictionary) -> String:
 	_settle_call_count += 1
-	# S5-6（ADR-014）：多服务端进程可共用同一 sqlite（10 人试玩多场并发/连续落账）→ 请求文件名带 PID，避免互相覆盖。
+	# S6-2（ADR-014）：多服务端进程可共用同一 sqlite（10 人试玩多场并发/连续落账）→ 请求文件名带 PID，避免互相覆盖。
 	var request_path: String = "%s.req_%d_%d.json" % [db_path, OS.get_process_id(), _settle_call_count]
 	var file := FileAccess.open(request_path, FileAccess.WRITE)
 	if file == null:
@@ -714,6 +804,16 @@ static func _exec_sidecar_raw(args: PackedStringArray) -> Dictionary:
 	return parsed
 
 
+func _guard_args(cmd: PackedStringArray) -> PackedStringArray:
+	# S7-2（ADR-015）：旁路命令外包硬超时守卫（python sidecar_guard.py --timeout-s T -- <sidecar…>）。
+	#   阈值 <=0、守卫脚本缺失或 `--sidecar-guard-timeout-s=0` 时原样直调（旧行为）。
+	if _sidecar_guard_timeout_s <= 0.0 or sidecar_guard_path == "" or not FileAccess.file_exists(sidecar_guard_path):
+		return cmd
+	var out: PackedStringArray = PackedStringArray([sidecar_guard_path, "--timeout-s", "%.2f" % _sidecar_guard_timeout_s, "--"])
+	out.append_array(cmd)
+	return out
+
+
 func _enqueue_settle(summary: Dictionary, deliver_sid: String = "") -> void:
 	# 主线程写请求文件 → 工作线程跑 settle.py（同一任务串行 unlock_grant）→ _poll_settle_jobs 在主循环收尾。
 	#   deliver_sid != ""：完成后给该会话下发 MSG_SETTLED；== ""：离线/宽限没收归档（不发包）。
@@ -733,8 +833,8 @@ func _enqueue_settle(summary: Dictionary, deliver_sid: String = "") -> void:
 		box["io_error"] = "cannot write request file"
 		_settle_jobs[jid] = {"task_id": -1, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": false, "enqueued_tick": tick}
 		return
-	var args_s: PackedStringArray = PackedStringArray([settle_script_path, "--db", db_path, "--json-file", req_path])
-	var args_g: PackedStringArray = PackedStringArray([settle_script_path, "--db", db_path, "--json-file", grant_path]) if grant_path != "" else PackedStringArray()
+	var args_s: PackedStringArray = _guard_args(PackedStringArray([settle_script_path, "--db", db_path, "--json-file", req_path]))
+	var args_g: PackedStringArray = _guard_args(PackedStringArray([settle_script_path, "--db", db_path, "--json-file", grant_path])) if grant_path != "" else PackedStringArray()
 	var task_id: int = WorkerThreadPool.add_task(func() -> void:
 		_sidecar_mutex.lock()
 		box["settle"] = _exec_sidecar_raw(args_s)
@@ -839,7 +939,7 @@ func _complete_settle_job(job: Dictionary) -> void:
 
 
 func _drain_pending_finish() -> void:
-	if _finish_reason_pending != "" and _settle_jobs.is_empty():
+	if _finish_reason_pending != "" and _settle_jobs.is_empty() and _pending_hellos.is_empty():
 		var reason: String = _finish_reason_pending
 		_finish_reason_pending = ""
 		_finish(reason)
@@ -882,18 +982,6 @@ func _handle_raid_end() -> void:
 			token_to_session.erase(token)
 		session_info.erase(gsid)
 		print("[SERVER] REJOIN_FORFEIT session=", gsid, " tick=", tick)
-
-
-func _run_sidecar(request: Dictionary) -> Dictionary:
-	# S3-2：同步旁路调用（仅用于 hello 时读 profile 解锁，不在 tick 主路径）；失败时打 PERSIST_ERROR。
-	var request_path: String = _write_sidecar_request(request)
-	if request_path == "":
-		return {"ok": false, "error": "cannot write request file"}
-	var args := PackedStringArray([settle_script_path, "--db", db_path, "--json-file", request_path])
-	var res: Dictionary = _exec_sidecar_raw(args)
-	if not bool(res.get("ok", false)):
-		print("[SERVER] PERSIST_ERROR rc=", res.get("code", -1), " out=", str(res.get("error", "")).substr(0, 300))
-	return res
 
 
 # =========================================================================
@@ -1026,7 +1114,7 @@ func _make_token() -> String:
 func _finish(reason: String) -> void:
 	if _finished:
 		return
-	if not _settle_jobs.is_empty():
+	if not _settle_jobs.is_empty() or not _pending_hellos.is_empty():
 		_finish_reason_pending = reason
 		return
 	_finished = true

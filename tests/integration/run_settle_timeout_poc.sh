@@ -4,8 +4,10 @@
 # 场景 A「超时降级 + 孤儿回收」：--settle-timeout-s=1，挂起 4s；窗口 2→4s 关窗失败 → 入队失败结算 → 1s 后
 #   SETTLE_TIMEOUT + SETTLE_ERROR(detail=sidecar_timeout after 1.0s) → 探针收到 SETTLED（total=0、penalties=1、
 #   settleError=…）→ 迟到任务 4s 后自然结束被回收（SETTLE_TIMEOUT_DONE）→ 10s 保持后 DONE(settled_hold)；账本 0 行。
-# 场景 B「收尾不被孤儿阻塞」：--settle-timeout-s=1，挂起 12s；DONE 的 tick 早于孤儿自然结束（enqueue+360），
-#   即 _finish 不等挂起的 sidecar；账本 0 行；无 SETTLE_TIMEOUT_DONE（DONE 后不再轮询）。
+# 场景 B「收尾不被孤儿阻塞」：--settle-timeout-s=1，挂起 12s；DONE(tick=751) 仍早于无守卫时的自然结束（≈tick 782），
+#   即 _finish 不等挂起的 sidecar；账本 0 行。
+#   S7-2（ADR-015）起默认开启进程级守卫（阈值 = 看门狗 + 2s = 3s）：挂起子进程被 kill，孤儿任务在 PHASE_SETTLED 之后、
+#   DONE 之前完成并被回收（SETTLE_TIMEOUT_DONE 出现，不再遗留到进程退出）；DONE tick 不受影响。
 # 用法：bash tests/integration/run_settle_timeout_poc.sh   （PASS=0 / FAIL 非 0）
 set -uo pipefail
 GODOT_BIN="${GODOT_BIN:-/c/Users/12491/AppData/Local/Microsoft/WinGet/Packages/GodotEngine.GodotEngine_Microsoft.Winget.Source_8wekyb3d8bbwe/Godot_v4.8-stable_win64_console.exe}"
@@ -118,7 +120,13 @@ if [ -n "$PS_TICK" ] && [ -n "$DONE_TICK" ]; then
 else
   bad "B 无法解析 PHASE_SETTLED/DONE tick（PS=$PS_TICK DONE=$DONE_TICK）"
 fi
-! grep -q "SERVER\] SETTLE_TIMEOUT_DONE" "$B_DIR/server.log" && ok "B DONE 后不再轮询（无 SETTLE_TIMEOUT_DONE）" || bad "B 意外出现 SETTLE_TIMEOUT_DONE"
+# S7-2（ADR-015）：守卫阈值 3s（看门狗 1s + 2s）→ 挂起子进程被 kill，孤儿在 PHASE_SETTLED 之后、DONE 之前完成并回收。
+B_ORPHAN_TICK="$(grep 'SERVER\] SETTLE_TIMEOUT_DONE' "$B_DIR/server.log" | head -1 | sed -n 's/.*tick=\([0-9]*\).*/\1/p')"
+if [ -n "$B_ORPHAN_TICK" ] && [ -n "$PS_TICK" ] && [ -n "$DONE_TICK" ] && [ "$B_ORPHAN_TICK" -gt "$PS_TICK" ] && [ "$B_ORPHAN_TICK" -lt "$DONE_TICK" ]; then
+  ok "B 守卫 kill 挂起 sidecar 后孤儿被回收（SETTLE_TIMEOUT_DONE tick=$B_ORPHAN_TICK，介于 PHASE_SETTLED 与 DONE 之间）"
+else
+  bad "B 孤儿回收异常（SETTLE_TIMEOUT_DONE tick=$B_ORPHAN_TICK PS=$PS_TICK DONE=$DONE_TICK）"
+fi
 CNT_B="$(python "$SETTLE_PY" --db "$B_DIR/settle.sqlite3" --json '{"op":"count"}' 2>&1)"
 echo "$CNT_B" | grep -q '"rows": 0' && ok "B sqlite 账本 0 行（超时未落账）" || bad "B sqlite 行数不符：$CNT_B"
 
