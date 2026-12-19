@@ -299,38 +299,50 @@ func step(p_tick: int, dt: float, raw_noise: Array) -> Array:
 			still_pending.append(rp)
 	pending_replays = still_pending
 
-	# 潮期间：放大 + 方向失真 + 排程两次重播
+	# 潮期间：放大 + 方向失真 + 排程两次重播（原始噪声与异常引擎内部产出共用同一变换）
 	for n in raw_noise:
-		var copy: Dictionary = n.duplicate(true)
-		var sig_type: String = str(copy.get("type", "noise"))
-		var base_int: float = float(copy.get("intensity", 0.0))
-		var is_replay: bool = bool(copy.get("tide_replay", false))
-		if tide_active and not is_replay and (sig_type == "noise" or sig_type == "voice") \
-				and base_int >= BAL.NOISE_TIDE_MIN_INTENSITY:
-			var amplified: float = clampf(base_int * BAL.NOISE_TIDE_AMPLIFY, 0.0, 1.0)
-			copy["intensity"] = amplified
-			copy["distortion"] = clampf(float(copy.get("distortion", 0.0)) + BAL.NOISE_TIDE_DISTORTION, 0.0, 1.0)
-			copy["dir_offset"] = _rand_dir_offset()
-			copy["tide_amplified"] = true
-			out.append(copy)
-			# 排程 2 条重播（+0.25s / +0.75s，各自独立随机方向偏移 64u）
-			var delays: Array = [BAL.NOISE_TIDE_REPLAY_DELAY_1_S, BAL.NOISE_TIDE_REPLAY_DELAY_2_S]
-			for r in range(BAL.NOISE_TIDE_REPLAY_COUNT):
-				var delay: float = float(delays[r % delays.size()])
-				var offset: Vector2 = _rand_displace(BAL.NOISE_TIDE_REPLAY_DISPLACE)
-				pending_replays.append({
-					"due": elapsed + delay,
-					"seq": _schedule_seq,
-					"origin": str(copy.get("origin", "unknown")),
-					"x": float(copy.get("x", 0.0)) + offset.x,
-					"y": float(copy.get("y", 0.0)) + offset.y,
-					"intensity": clampf(base_int * BAL.NOISE_TIDE_AMPLIFY, 0.0, 1.0),
-				})
-				_schedule_seq += 1
-			_sort_pending_replays()
-		else:
-			out.append(copy)
+		out.append(_tide_transform(n))
 	return out
+
+
+func _tide_transform(sig: Dictionary) -> Dictionary:
+	# S4-1：单条 noise/voice 的潮变换（不修改入参）。潮未激活、非 noise/voice、强度 <0.3、
+	#   或本身是 tide_replay 的信号原样返回（豁免递归）；符合条件的：强度 ×2（上限 1.0）、失真 +0.5（上限 1.0）、
+	#   方向偏 ±2 档，并排程 +0.25s/+0.75s 各 1 条 kind="tide" 的重播（位置 = 原位置 + 随机方向偏移 64u）。
+	var copy: Dictionary = sig.duplicate(true)
+	if not tide_active:
+		return copy
+	var sig_type: String = str(copy.get("type", "noise"))
+	var base_int: float = float(copy.get("intensity", 0.0))
+	var is_replay: bool = bool(copy.get("tide_replay", false))
+	if is_replay or (sig_type != "noise" and sig_type != "voice") or base_int < BAL.NOISE_TIDE_MIN_INTENSITY:
+		return copy
+	copy["intensity"] = clampf(base_int * BAL.NOISE_TIDE_AMPLIFY, 0.0, 1.0)
+	copy["distortion"] = clampf(float(copy.get("distortion", 0.0)) + BAL.NOISE_TIDE_DISTORTION, 0.0, 1.0)
+	copy["dir_offset"] = _rand_dir_offset()
+	copy["tide_amplified"] = true
+	# 排程 2 条重播（+0.25s / +0.75s，各自独立随机方向偏移 64u）
+	var delays: Array = [BAL.NOISE_TIDE_REPLAY_DELAY_1_S, BAL.NOISE_TIDE_REPLAY_DELAY_2_S]
+	for r in range(BAL.NOISE_TIDE_REPLAY_COUNT):
+		var delay: float = float(delays[r % delays.size()])
+		var offset: Vector2 = _rand_displace(BAL.NOISE_TIDE_REPLAY_DISPLACE)
+		pending_replays.append({
+			"due": elapsed + delay,
+			"seq": _schedule_seq,
+			"origin": str(copy.get("origin", "unknown")),
+			"x": float(copy.get("x", 0.0)) + offset.x,
+			"y": float(copy.get("y", 0.0)) + offset.y,
+			"intensity": clampf(base_int * BAL.NOISE_TIDE_AMPLIFY, 0.0, 1.0),
+		})
+		_schedule_seq += 1
+	_sort_pending_replays()
+	return copy
+
+
+func apply_tide_to_emission(sig: Dictionary) -> Dictionary:
+	# S4-1：供 ArbRaidSim 注入异常引擎 emit_filter 的入口：异常引擎 on_tick 内部噪声（回放/爆音/共振）
+	#   在进入 SignalBus 前与原始噪声同样过潮变换（见 §4.6「每一条 type∈{noise,voice} 的信号」）。
+	return _tide_transform(sig)
 
 
 func _rand_dir_offset() -> int:

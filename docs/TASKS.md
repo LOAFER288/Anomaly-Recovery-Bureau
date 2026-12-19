@@ -117,3 +117,18 @@
 **Sprint3 总回归入口**：`bash tests/integration/run_all.sh`（13 步；`--skip-e2e` 跳过 e2e+ws 两个慢项）。
 
 | S3-6 | 导出产物运行时实测（Windows exe 联机运行 + Web 构建 Chrome 实加载）与 Web 默认 ws/内嵌中文字体修复 | ✅ | `run_export_runtime_smoke.sh` **12/12 PASS**；`run_graybox_client_smoke.sh` 仍 PASS；ADR-008 |
+
+---
+
+## Sprint4：回声潮二次放大 + 结算异步化 + 真人试玩首轮（2026-12-19）
+
+> 依据：产品负责人授权（除 10 人外部真人试玩 Go/No-Go 外自决推进）；S4-0 作者自测后指示「继续开发」。决策：ADR-009 / ADR-010。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S4-0 | 真人试玩首轮（作者自测 2 场，导出 exe + 规范时长） | ✅（仅冒烟） | `playtest/sessions/2026-12-19_owner_solo_{01,02}.md`：01 空局作废；02 中途退出 128.2s、1 件浮石、5 手势/13 喊话/丢弃重取均 ACK ok；未到撤离窗、无结算；**不计入 §8 验收样本，10 人外部真人仍待测** |
+| S4-1 | 回声潮二次放大（异常引擎内部噪声过同一潮变换） | ✅ | `run_tide_secondary_poc.sh` **11/11 PASS**；`run_raid_sim_poc.sh` 127/127 不变；ADR-009 |
+| S4-2 | 结算异步化（WorkerThreadPool + `_sidecar_mutex`，失败/成功/宽限路径） | ✅ | `run_settle_async_poc.sh` **8/8 PASS**；`run_graybox_e2e.sh` 99/99；ADR-010 |
+| S4-3 | 总回归/CI 接入 + 文档同步 | ✅ | `run_all.sh` **15 步 446s 全绿**；`ci.yml` 增 tide_secondary/settle_async；gdUnit4 16/16；README/DECISIONS/TASKS/ROADMAP/engine-ref 同步 |
+| S4-4 | 遗留（S5 候选） | ⏳ | 10 人外部真人试玩（阶段④ Go/No-Go）；sidecar 超时看门狗；4 人满员结算/长时稳定性压测；作者短局暴露的「未到撤离窗即退出」灰盒引导/退出确认 UX；`wss` 线上部署；潮期内部重播听感调平 |
+

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # T6-S2-HARDEN 一键非窗口回归 + S3 增量（顺序执行 + 汇总 + 总耗时）。
 # 步骤（顺序）：schema → anomaly → prediction → pred_wall(S3) → net → intent_settle → silhouette → visibility
-#   → raid_sim → unlock_persist(S3) → graybox_e2e → reconnect → ws_transport(S3, 慢项≈2.5min)。任一失败（每步最多重试 2 次，
+#   → raid_sim → tide_secondary(S4-1) → unlock_persist(S3) → settle_async(S4-2) → graybox_e2e → reconnect → ws_transport(S3)。任一失败（每步最多重试 2 次，
 #   本机偶发 godot exe 启动 ENOENT）→ exit 1。
 # 嵌套回归：prediction/intent_settle/silhouette/raid_sim 自带"再跑一遍别人"的嵌套回归，本脚本已单独跑过各步，
 #   故对这些步骤传 SKIP_REGRESSION=1 只跑本体，避免重复计时。
@@ -64,7 +64,9 @@ SKIP_REGRESSION=1 run_step intent_settle bash "$PROJECT_ROOT/tests/integration/r
 SKIP_REGRESSION=1 run_step silhouette bash "$PROJECT_ROOT/tests/integration/run_silhouette_poc.sh"
 run_step visibility     bash "$PROJECT_ROOT/tests/integration/run_visibility_poc.sh"
 SKIP_REGRESSION=1 run_step raid_sim bash "$PROJECT_ROOT/tests/integration/run_raid_sim_poc.sh"
+run_step tide_secondary bash "$PROJECT_ROOT/tests/integration/run_tide_secondary_poc.sh"
 run_step unlock_persist bash "$PROJECT_ROOT/tests/integration/run_unlock_persist_poc.sh"
+run_step settle_async bash "$PROJECT_ROOT/tests/integration/run_settle_async_poc.sh"
 if [ "$SKIP_E2E" = "1" ]; then
   echo "[ALL] SKIP e2e+ws（--skip-e2e，慢项；reconnect 仍跑）"
 else

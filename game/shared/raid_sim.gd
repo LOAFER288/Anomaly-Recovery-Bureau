@@ -308,7 +308,8 @@ func step(p_tick: int, inputs_by_player: Dictionary, p_dt: float) -> void:
 
 	# ---- 阶段 6：异常规则引擎；收集最终信号（N 累积 + 噪声事件）----
 	var log_before: int = anomaly_engine.signal_log.size()
-	anomaly_engine.step(signal_bus, tick, dt, _rng_anomaly)
+	# S4-1：emit_filter=回声潮变换，使异常引擎内部产出（回放/爆音/共振）在潮期间同样被放大并排程重播
+	anomaly_engine.step(signal_bus, tick, dt, _rng_anomaly, Callable(env, "apply_tide_to_emission"))
 	var new_entries: Array = anomaly_engine.signal_log.slice(log_before)
 	_collect_final_signals(new_entries)
 	env.observe_final_signals(new_entries, dt)

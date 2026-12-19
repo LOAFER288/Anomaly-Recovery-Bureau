@@ -51,6 +51,11 @@ var _force_done: bool = false
 var _raid_end_handled: bool = false
 var _settled_hold: int = 0
 var _settle_call_count: int = 0
+# S4-2：结算异步化——settle.py 旁路在 WorkerThreadPool 线程执行，不阻塞 30Hz tick。
+var _settle_jobs: Dictionary = {}            # job_id -> {task_id, box, summary, deliver_sid, nick, unlock_requested}
+var _settle_job_seq: int = 0
+var _finish_reason_pending: String = ""
+var _sidecar_mutex: Mutex = Mutex.new()
 var _battery_init: float = BAL.FLASHLIGHT_BATTERY_INIT
 
 var peer_to_session: Dictionary = {}
@@ -362,6 +367,9 @@ func _physics_process(delta: float) -> bool:
 		pass  # 保留节流日志位；关键事件单独打印
 
 	_expire_grace()
+	_poll_settle_jobs()
+	if _finished:
+		return false
 
 	# 1) 每会话消费一条输入（无输入时保持上次 flags/aim，仅清零移动）
 	var inputs: Dictionary = {}
@@ -407,8 +415,10 @@ func _physics_process(delta: float) -> bool:
 	for sid_v in session_order:
 		_send_state_to(str(sid_v))
 
-	# 8) 退出条件
+	# 8) 退出条件（S4-2：必须等所有异步结算任务完成并下发 SETTLED 后才开始收尾保持计时）
 	if sim.phase == "settled":
+		if not _settle_jobs.is_empty():
+			return false
 		_settled_hold += 1
 		if _settled_hold == 1:
 			print("[SERVER] PHASE_SETTLED tick=", tick, " outcome=", sim.mission.outcome, " complete=", sim.mission.mission_complete)
@@ -577,24 +587,12 @@ func _settle_extraction(eres: Dictionary, carrying_before: Dictionary) -> void:
 	for sid_v in sids:
 		var sid: String = str(sid_v)
 		_broadcast({"t": Protocol.MSG_EXTRACTED, "tick": tick, "by": sid, "extractionId": str(extraction_ids[sid])})
-	# 逐人 SettlementSummary → settle.py 幂等落账 → settled 定向下发
+	# 逐人 SettlementSummary → 入异步结算队列（S4-2）；落账/解锁/下发 SETTLED 在任务完成后由 _poll_settle_jobs 收尾
 	for sid_v in sids:
 		var sid: String = str(sid_v)
 		var carried: Array = carrying_before.get(sid, [])
 		var summary: Dictionary = _build_success_summary(sid, str(extraction_ids[sid]), carried, mission_complete)
-		var stored: Dictionary = _persist_summary(summary)
-		settled_sessions[sid] = true
-		if summary.get("unlocks", []).size() > 0:
-			var nick: String = str(session_info.get(sid, {}).get("nickname", ""))
-			if nick != "":
-				if not nickname_unlocks.has(nick):
-					nickname_unlocks[nick] = {}
-				for u in summary["unlocks"]:
-					nickname_unlocks[nick][str(u)] = true
-				var granted: Dictionary = _run_sidecar({"op": "unlock_grant", "nickname": nick, "unlocks": summary["unlocks"]})
-				print("[SERVER] UNLOCK_GRANT nick=", nick, " unlocks=", summary["unlocks"],
-					" ok=", bool(granted.get("ok", false)), " persisted=", granted.get("unlocks", []))
-		_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+		_enqueue_settle(summary, sid)
 
 
 func _load_profile_unlocks(nick: String) -> Array:
@@ -652,8 +650,94 @@ func _build_failed_summary(sid: String, carried: Array) -> Dictionary:
 	}
 
 
-func _persist_summary(summary: Dictionary) -> Dictionary:
-	var side: Dictionary = _run_settle(summary)
+# =========================================================================
+# S4-2：结算异步化（settle.py 旁路移出 tick）
+# =========================================================================
+
+func _write_sidecar_request(request: Dictionary) -> String:
+	_settle_call_count += 1
+	var request_path: String = "%s.req_%d.json" % [db_path, _settle_call_count]
+	var file := FileAccess.open(request_path, FileAccess.WRITE)
+	if file == null:
+		return ""
+	file.store_string(JSON.stringify(request))
+	file.close()
+	return request_path
+
+
+static func _exec_sidecar_raw(args: PackedStringArray) -> Dictionary:
+	# 只做进程调用 + JSON 解析（不访问节点/场景树），可安全在 WorkerThreadPool 线程执行。
+	var output: Array = []
+	var code: int = OS.execute("python", args, output, true)
+	var stdout: String = ""
+	for i in range(output.size()):
+		stdout += str(output[i])
+	stdout = stdout.strip_edges()
+	if code != 0:
+		return {"ok": false, "error": stdout.substr(0, 300), "code": code}
+	var parsed: Variant = JSON.parse_string(stdout)
+	if not (parsed is Dictionary):
+		return {"ok": false, "error": "invalid json from sidecar: " + stdout.substr(0, 120), "code": code}
+	return parsed
+
+
+func _enqueue_settle(summary: Dictionary, deliver_sid: String = "") -> void:
+	# 主线程写请求文件 → 工作线程跑 settle.py（同一任务串行 unlock_grant）→ _poll_settle_jobs 在主循环收尾。
+	#   deliver_sid != ""：完成后给该会话下发 MSG_SETTLED；== ""：离线/宽限没收归档（不发包）。
+	#   多个任务用 _sidecar_mutex 串行化对同一 sqlite 的写入，日志顺序按 job_id 稳定。
+	var req_path: String = _write_sidecar_request({"op": "settle", "summary": summary})
+	var grants: Array = summary.get("unlocks", [])
+	var nick: String = ""
+	if grants.size() > 0 and deliver_sid != "":
+		nick = str(session_info.get(deliver_sid, {}).get("nickname", ""))
+	var grant_path: String = ""
+	if grants.size() > 0 and nick != "":
+		grant_path = _write_sidecar_request({"op": "unlock_grant", "nickname": nick, "unlocks": grants})
+	_settle_job_seq += 1
+	var jid: int = _settle_job_seq
+	var box: Dictionary = {"settle": null, "grant": null, "io_error": ""}
+	if req_path == "":
+		box["io_error"] = "cannot write request file"
+		_settle_jobs[jid] = {"task_id": -1, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": false}
+		return
+	var args_s: PackedStringArray = PackedStringArray([settle_script_path, "--db", db_path, "--json-file", req_path])
+	var args_g: PackedStringArray = PackedStringArray([settle_script_path, "--db", db_path, "--json-file", grant_path]) if grant_path != "" else PackedStringArray()
+	var task_id: int = WorkerThreadPool.add_task(func() -> void:
+		_sidecar_mutex.lock()
+		box["settle"] = _exec_sidecar_raw(args_s)
+		if args_g.size() > 0:
+			box["grant"] = _exec_sidecar_raw(args_g)
+		_sidecar_mutex.unlock()
+	, false, "arb_settle_%d" % jid)
+	_settle_jobs[jid] = {"task_id": task_id, "box": box, "summary": summary, "deliver_sid": deliver_sid, "nick": nick, "unlock_requested": grant_path != ""}
+
+
+func _poll_settle_jobs() -> void:
+	if _settle_jobs.is_empty():
+		_drain_pending_finish()
+		return
+	var jids: Array = _settle_jobs.keys()
+	jids.sort()
+	for jid_v in jids:
+		var jid: int = int(jid_v)
+		if not _settle_jobs.has(jid):
+			continue
+		var job: Dictionary = _settle_jobs[jid]
+		var tid: int = int(job.get("task_id", -1))
+		if tid >= 0 and not WorkerThreadPool.is_task_completed(tid):
+			continue
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+		_settle_jobs.erase(jid)
+		_complete_settle_job(job)
+	_drain_pending_finish()
+
+
+func _complete_settle_job(job: Dictionary) -> void:
+	var summary: Dictionary = job.get("summary", {})
+	var box: Dictionary = job.get("box", {})
+	var side_v = box.get("settle", null)
+	var side: Dictionary = side_v if side_v is Dictionary else {}
 	var stored: Dictionary = summary
 	if bool(side.get("ok", false)):
 		if side.get("summary") is Dictionary:
@@ -667,10 +751,33 @@ func _persist_summary(summary: Dictionary) -> Dictionary:
 			" total=", stored.get("total", 0), " unlocks=", stored.get("unlocks", []),
 			" missionId=", stored.get("missionId", ""))
 	else:
+		var detail: String = str(side.get("error", box.get("io_error", "settle job failed")))
 		print("[SERVER] SETTLE_ERROR session=", summary.get("sessionId", ""), " extractionId=", summary.get("extractionId", ""),
-			" detail=", str(side.get("error", "")))
+			" detail=", detail)
 		stored = summary.duplicate(true)
-	return stored
+	var sid: String = str(job.get("deliver_sid", ""))
+	if sid == "":
+		return
+	var nick: String = str(job.get("nick", ""))
+	var unlocks: Array = summary.get("unlocks", [])
+	if unlocks.size() > 0 and nick != "":
+		if not nickname_unlocks.has(nick):
+			nickname_unlocks[nick] = {}
+		for u in unlocks:
+			nickname_unlocks[nick][str(u)] = true
+		var granted_v = box.get("grant", null)
+		var granted: Dictionary = granted_v if granted_v is Dictionary else {}
+		print("[SERVER] UNLOCK_GRANT nick=", nick, " unlocks=", unlocks,
+			" ok=", bool(granted.get("ok", false)), " persisted=", granted.get("unlocks", []))
+	settled_sessions[sid] = true
+	_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+
+
+func _drain_pending_finish() -> void:
+	if _finish_reason_pending != "" and _settle_jobs.is_empty():
+		var reason: String = _finish_reason_pending
+		_finish_reason_pending = ""
+		_finish(reason)
 
 
 func _handle_raid_end() -> void:
@@ -690,9 +797,7 @@ func _handle_raid_end() -> void:
 			var p: Dictionary = sim.world["players"][sid]
 			var carrying: Array = p.get("carrying", [])
 			var summary: Dictionary = _build_failed_summary(sid, carrying)
-			var stored: Dictionary = _persist_summary(summary)
-			settled_sessions[sid] = true
-			_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+			_enqueue_settle(summary, sid)
 	# 宽限内未回/或登载时不在线的停放玩家：按失败结算 + 掉落
 	var gsids: Array = grace.keys()
 	gsids.sort()
@@ -705,8 +810,7 @@ func _handle_raid_end() -> void:
 		var carried: Array = player.get("carrying", [])
 		if not settled_sessions.has(gsid):
 			var fsummary: Dictionary = _build_failed_summary(gsid, carried)
-			var fstored: Dictionary = _persist_summary(fsummary)
-			settled_sessions[gsid] = true
+			_enqueue_settle(fsummary, "")
 		sim.discard_parked_player(snap)
 		var token: String = str(rec.get("token", ""))
 		if token != "" and str(token_to_session.get(token, "")) == gsid:
@@ -715,33 +819,16 @@ func _handle_raid_end() -> void:
 		print("[SERVER] REJOIN_FORFEIT session=", gsid, " tick=", tick)
 
 
-func _run_settle(summary: Dictionary) -> Dictionary:
-	return _run_sidecar({"op": "settle", "summary": summary})
-
-
 func _run_sidecar(request: Dictionary) -> Dictionary:
-	# S3-2：settle.py 通用旁路调用（settle / unlocks / unlock_grant 共用一次进程调用）。
-	_settle_call_count += 1
-	var request_path: String = "%s.req_%d.json" % [db_path, _settle_call_count]
-	var file := FileAccess.open(request_path, FileAccess.WRITE)
-	if file == null:
+	# S3-2：同步旁路调用（仅用于 hello 时读 profile 解锁，不在 tick 主路径）；失败时打 PERSIST_ERROR。
+	var request_path: String = _write_sidecar_request(request)
+	if request_path == "":
 		return {"ok": false, "error": "cannot write request file"}
-	file.store_string(JSON.stringify(request))
-	file.close()
-	var output: Array = []
 	var args := PackedStringArray([settle_script_path, "--db", db_path, "--json-file", request_path])
-	var code: int = OS.execute("python", args, output, true)
-	var stdout: String = ""
-	for i in range(output.size()):
-		stdout += str(output[i])
-	stdout = stdout.strip_edges()
-	if code != 0:
-		print("[SERVER] PERSIST_ERROR rc=", code, " out=", stdout.substr(0, 300))
-		return {"ok": false, "error": stdout}
-	var parsed: Variant = JSON.parse_string(stdout)
-	if not (parsed is Dictionary):
-		return {"ok": false, "error": "invalid json from sidecar"}
-	return parsed
+	var res: Dictionary = _exec_sidecar_raw(args)
+	if not bool(res.get("ok", false)):
+		print("[SERVER] PERSIST_ERROR rc=", res.get("code", -1), " out=", str(res.get("error", "")).substr(0, 300))
+	return res
 
 
 # =========================================================================
@@ -873,6 +960,9 @@ func _make_token() -> String:
 
 func _finish(reason: String) -> void:
 	if _finished:
+		return
+	if not _settle_jobs.is_empty():
+		_finish_reason_pending = reason
 		return
 	_finished = true
 	print("[SERVER] DONE tick=", tick, " reason=", reason, " phase=", sim.phase,

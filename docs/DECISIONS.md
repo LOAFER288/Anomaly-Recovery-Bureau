@@ -157,3 +157,35 @@
 - **测试脚本**：`tests/integration/run_export_runtime_smoke.sh`（+`export_smoke/{coi_server.py,web_cdp_check.js}`）→ **12/12 PASS**（A: exe 6 条；B: Web 6 条）。依赖桌面会话 + 本机 Chrome + playwright-core；不入 CI。
 - **回归**：字体替换后 `run_graybox_client_smoke.sh` 仍 PASS（mean=0.0787，截图中文正常）。
 - **未验证**：Firefox/Safari、移动端浏览器、HTTPS/wss 线上反代部署、Web 端键盘输入/音频实听、导出 exe 在无 Godot 环境机器的首次启动。
+
+### ADR-009：S4-1 回声潮二次放大——异常引擎内部噪声也过潮变换
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint4）
+- **问题**：`graybox-mvp-spec.md` §4.6 规定潮期间「每条 `type∈{noise,voice}`、`intensity≥0.3`、非潮重播的信号」放大 ×2、失真 +0.5、方向 ±2 档并排程 2 条重播；但旧实现只在 `env.step` 阶段 5 处理玩家原始噪声，异常引擎 `on_tick` 产出的内部噪声（回声罐回放、噤声偶爆音、浮石共振）在阶段 6 直接入总线，绕过了潮变换（S3 遗留 TODO）。
+- **决策**：
+  - `anomaly_engine.step(bus, tick, dt, rng, emit_filter = null)` 新增可选 `emit_filter`：`on_tick` 产出先 `_normalize`，再过 `emit_filter` 后 `bus.push(..., 0)`；默认 null 时行为与旧版一致（既有单测/调用点不变）。
+  - `RaidSim` 阶段 6 注入 `Callable(env, "apply_tide_to_emission")`；`ArbEnvAnomalies._tide_transform(sig)` 统一变换（原始噪声循环与内部噪声共用）：符合条件 → 强度 ×2（上限 1.0）、`distortion += 0.5`（上限 1.0）、`dir_offset` RNG ±2 档、排程 `elapsed+0.25s/+0.75s` 各 1 条 `kind="tide"`、`tide_replay=true`、`intensity=min(1,原×2)`、位置=原位+独立随机方向 64u、origin 保留。RNG 取数顺序与旧原始噪声路径一致（dir_offset → 2 次位移），旧路径逐 bit 不变。
+  - 豁免：`tide_replay=true`、非 noise/voice、`intensity<0.3` 原样返回且不排程；`on_signal` 反应器当前不产 noise/voice，未加过滤。
+  - 时序：潮由 `observe_final_signals` 在引擎之后判定，故**触发当 tick** 的内部噪声不放大；从下一 tick 起生效。
+- **证据**：`tests/integration/run_tide_secondary_poc.sh` → **11/11 PASS**（对照无潮共振 0.30 无重播；潮期 0.60、失真 0.50、dir=-1、2 条重播 tick 差 8/23、字段/64u 位置/阈值 0.2 不放大/`tide_replay` 豁免/爆音 1.0 截断仍 1.0 并排 2 条/同种子签名一致）；`run_raid_sim_poc.sh` 既有 **127/127** 不变。
+- **未验证 / 风险**：潮期内部噪声（爆音 1.0 也追加 2 条 1.0 重播、共振重播）让潮更「吵」，强度与可读性需真人试玩调平；每 tick 64 条总线上限截断的极端场景未压测。
+
+### ADR-010：S4-2 结算异步化——`settle.py` 旁路移出 30Hz tick
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint4）
+- **问题**：`_settle_extraction`（成功撤离）与 `_handle_raid_end`（关窗失败/团灭/宽限没收）在 `_physics_process` 内同步 `OS.execute("python", settle.py …)`，每个玩家一次进程调用（2 人同 tick 约两次串行），阻塞 30Hz 固定步长；且解锁 `profile_unlocks` 需再起一次进程。
+- **决策**：
+  - 主线程 `_enqueue_settle(summary, deliver_sid)` 只写请求 JSON（`settle`，有解锁且在线时追加 `unlock_grant` 请求），`WorkerThreadPool.add_task` 在线程里 `OS.execute`+`JSON.parse_string`（`_exec_sidecar_raw`，不碰节点/场景树），用 `_sidecar_mutex` 串行化同一 sqlite 写入；结果写回 `box` 字典。
+  - 主循环每 tick `_poll_settle_jobs()`：按 job_id 升序收割已完成任务（`is_task_completed` + `wait_for_task_completion`），`_complete_settle_job` 保持原日志格式（`SETTLE`/`SETTLE_ERROR`/`UNLOCK_GRANT`）、更新 `nickname_unlocks`、标记 `settled_sessions`、下发 `MSG_SETTLED`。
+  - 收尾：`settled` 阶段 `_settle_jobs` 非空时不累计 `_settled_hold`（10s）；`_finish(reason)` 遇未完成任务转 `_finish_reason_pending`，任务清空后 `_drain_pending_finish` 再退出（含 `tick_limit` 等外部 reason）。
+  - 同步 `_run_sidecar` 仅保留给 hello 时读 `profile_unlocks`（不在 tick 内）；`_persist_summary`/`_run_settle` 删除。**无协议/线格式变更**（`PROTOCOL_VERSION=2` 不变）。
+- **证据**：
+  - `tests/integration/run_settle_async_poc.sh` → **8/8 PASS**（`--window-open=2 --window-close=5`：探针收到 `SETTLED session=s_01 extractionId=x_s_01_0_fail total=0.0 penalties=1 reason=lost_cargo`；`SETTLE ... duplicate=false rows=1` 行先于 `PHASE_SETTLED outcome=failed`；10s 后 `DONE reason=settled_hold`；sqlite `rows=1`；无 `SETTLE_ERROR/PERSIST_ERROR`）。
+  - `run_graybox_e2e.sh` 既有 **99/99** 通过（2 bot 同 tick 撤离：EXTRACT 4327 → 两条 SETTLE duplicate=false → PHASE_SETTLED 4361 → DONE 4660；账本 2 行）；`run_unlock_persist_poc.sh`、`run_ws_transport_poc.sh`、`run_reconnect_poc.sh` 全绿；总回归 `run_all.sh` **15 步 446s 全绿**；gdUnit4 **16/16**。
+- **未验证 / 风险**：4 人满员同时结算 + 高并发未压测；sidecar 挂起无超时看门狗（任务不返回会一直不进入收尾保持，需后续加超时与降级）；`hello` 读取 `profile_unlocks` 仍为同步进程调用（不在 tick 内，暂留）。
+
+### S4-0：真人试玩首轮记录（作者自测，不计入验收样本）
+
+- 2026-12-19 作者本人（已知全部规则、非盲测）通过导出 exe 连本机服务端试玩 2 场：`owner_solo_01` 作废空局（窗口 110s 被关、0 操作）；`owner_solo_02` 中途退出（128.2s、仅拾取 1 件浮石、试 5 种手势 + 13 次喊话 + 丢弃/重取，2:07 关窗，未到撤离窗、无结算）。归档见 `playtest/sessions/`。
+- 结论：仅证明导出 exe 的规范时长联机与输入链路可用；**不构成 §8.4 任何验收数据**，10 名外部真人试玩仍待执行。作者随后指示「继续开发」，本 Sprint 按授权推进 S4-1/S4-2。
+

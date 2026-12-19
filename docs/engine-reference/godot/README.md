@@ -429,3 +429,11 @@ SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
 - **K17 Web 平台差异**：Web 导出下 `ENetMultiplayerPeer` 不可用，须用 `WebSocketMultiplayerPeer`；`SystemFont` 取不到系统中文字体（整片方框），必须内嵌 `.otf/.ttf`（`preload` 后 `draw_string` 直接可用，导入生成 `.import`）。`JavaScriptBridge.eval("window.location.hostname", true)` 可读页面主机；`OS.get_cmdline_user_args()` 在 Web 下未验证 URL 传参，客户端默认连页面同主机 8920 端口（https 页面自动 wss）。
 - **K18 无头浏览器实测**：Playwright-Core 驱动本机 Chrome（`headless:true` + `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`）可运行 WebGL2 游戏并截图；`--virtual-time-budget` 截图法会停在 Godot 启动画面（虚拟时钟不等异步加载），须用 CDP 实时等待（≈18s）再截图。
 - **K19 导出 exe 参数**：导出后的 Windows exe 需 `-- --port=... --nickname=...`（`--` 后为用户参数）；不带 `--` 时全部落回默认值。
+
+## §14 Sprint4 实测记录（2026-12-19）
+
+- **K20 WorkerThreadPool + OS.execute**：4.8 中用 `WorkerThreadPool.add_task(callable, false, desc)` 在线程内 `OS.execute("python", args, output, true)` + `JSON.parse_string` 可行（不访问节点/场景树）；主线程 `is_task_completed(id)` → `wait_for_task_completion(id)` 收割，每 tick 轮询不阻塞（实测 e2e：EXTRACT tick 4327 → 2 条 SETTLE 落账 → PHASE_SETTLED tick 4361；失败局 SETTLE 行在 PHASE_SETTLED 之前）。闭包捕获的 `Dictionary`（box）可在线程与主线程间安全传回结果；多任务对同一 sqlite 用 `Mutex` 串行化。
+- **K21 信号入总线前过滤器**：`anomaly_engine.step(..., emit_filter=Callable)` 对 `on_tick` 产出做入队前变换可行且不改旧调用（默认 null）；RNG 取数顺序保持与旧路径一致时既有 127 条确定性签名不变。
+- **K22 进程退出与异步任务**：`SceneTree.quit()` 前若仍有 WorkerThreadPool 任务未完成，自行改为延后 `_finish`（待任务清空后再启动 `SETTLED_HOLD_S=10s` 保持计时）最稳妥；`WorkerThreadPool` 任务无取消接口，sidecar 挂起需在 Python 侧/看门狗处理（遗留）。
+- **实测**：`run_all.sh` 15 步 446s 全绿（新增 tide_secondary 2s、settle_async 29s）；gdUnit4 16/16。
+

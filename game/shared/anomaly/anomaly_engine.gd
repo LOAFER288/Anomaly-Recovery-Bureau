@@ -83,8 +83,10 @@ func set_group_cooldown(group: String, seconds: float) -> void:
 	group_cooldowns[group] = max(float(group_cooldowns.get(group, 0.0)), seconds)
 
 
-func step(bus, tick: int, dt: float, rng) -> void:
+func step(bus, tick: int, dt: float, rng, emit_filter = null) -> void:
 	# 每 tick 固定顺序：冷却/区域更新 → on_tick 产出 → 逐级联层处理已入队信号。
+	# emit_filter（S4-1，可空）：on_tick 产出的信号在入总线前先过该 Callable（如回声潮放大/重播排程），
+	#   使异常引擎内部噪声与玩家原始噪声遵循同一条潮规则；未传时行为与旧版完全一致。
 	_tick = tick
 	_dt = dt
 	_rng = rng
@@ -100,7 +102,10 @@ func step(bus, tick: int, dt: float, rng) -> void:
 		if def.has("on_tick"):
 			var emitted: Array = def["on_tick"].call(_ctx(inst, def, bus))
 			for sig in emitted:
-				bus.push(_normalize(sig), 0)
+				var norm: Dictionary = _normalize(sig)
+				if emit_filter != null:
+					norm = _normalize(emit_filter.call(norm))
+				bus.push(norm, 0)
 	for depth in range(0, int(bus.max_cascade_depth) + 1):
 		var layer: Array = bus.pop_layer(depth)
 		for sig in layer:

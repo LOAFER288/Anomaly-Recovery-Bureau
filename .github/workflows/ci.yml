@@ -78,6 +78,14 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" SKIP_REGRESSION=1 bash tests/integration/run_raid_sim_poc.sh
+      - name: 回归：回声潮二次放大（S4-1，异常内部噪声 ×2/重播/豁免/确定性，11 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_tide_secondary_poc.sh
+      - name: 回归：结算异步化（S4-2，失败结局 SETTLED + 账本 + 顺序，8 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_settle_async_poc.sh
       - name: 回归：灰盒端到端（real ENet：1 server + 2 headless bot，99 条断言）
         # 实测耗时约 2.5 分钟（seed=7 真实寻路，tick 预算与墙钟无关）。
         # TEST OVERRIDE：window-open=8 / window-close=180 / tick-limit=6000 / enemy-count=0（见脚本头注释）。

@@ -77,7 +77,7 @@ HUD（最小）：相位/任务/倒计时、队友模糊状态、自身电量与
 ## 测试与证据
 
 ```bash
-# 总回归（13 步，≈8 分钟；不含需显示环境的窗口类）
+# 总回归（15 步，≈7.5 分钟；不含需显示环境的窗口类）
 bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws 两个慢项
 # 导出（需已安装 4.8.stable 导出模板；产物在 build/，不入库）
 godot --headless --path . --export-release "Windows Desktop" build/windows/AnomalyRecoveryBureau.exe
@@ -91,7 +91,7 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→unlock_persist→e2e→reconnect→ws_transport | 13 步 408s 全绿 |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→settle_async→e2e→reconnect→ws_transport | 15 步 446s 全绿 |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI/任务/结算数值 | 127 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
@@ -99,6 +99,8 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_gdunit4.sh` | RNG / step 确定性 / visibility 纯函数单测 | 16/16 |
 | `run_view_poc.sh all` + `run_graybox_client_smoke.sh` | 光照三档量化/假光源/可访问性/客户端截图 | 53 断言 + 截图 |
 | `run_export_runtime_smoke.sh`（S3-6） | 导出 Windows exe 联机运行（ENet）+ Web 构建 Chrome 实加载联机（ws）+ 截图 | 12 断言 |
+| `run_tide_secondary_poc.sh`（S4-1） | 回声潮二次放大：异常内部噪声 ×2/失真/重播/阈值/豁免/上限/确定性 | 11 断言 |
+| `run_settle_async_poc.sh`（S4-2） | 异步结算：关窗失败 SETTLED（total=0/lost_cargo）、落账 1 行、SETTLE 先于 PHASE_SETTLED、DONE | 8 断言 |
 
 > 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、e2e、reconnect 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI。
 
@@ -126,9 +128,11 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 
 ## 已知限制与未验证（如实）
 
-- **真实玩家试玩未做**（阶段④ Go/No-Go 的核心问题）：`docs/gdd/graybox-mvp-spec.md` §8 的 10 人试玩脚本待执行。
+- **10 名外部真人试玩未做**（阶段④ Go/No-Go 核心）：`docs/gdd/graybox-mvp-spec.md` §8 待执行。作者本人 2026-12-19 试玩 2 场（01 空局作废；02 中途退出：2:08、1 件浮石、未到撤离窗、未结算）仅为内部冒烟，**非盲测、不计入验收样本**，记录见 `playtest/sessions/`。
 - 灰盒简化：无门/无 toggleLight/无普通物资/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议（Δ1–Δ22 见 spec §10.2）。
-- 本地预测已接入（S3-1），但真人键鼠手感未验证；`settle.py` 仍同步调用在 tick 内（S4 候选）；回声潮对异常内部噪声的二次放大未做（S4 候选）。
+- 本地预测已接入（S3-1），但真人键鼠手感未验证（作者短局只测到拾取/手势/喊话/丢弃，未到撤离与结算）。
+- `settle.py` 已移出 tick（S4-2，WorkerThreadPool 异步 + `_settle_mutex` 串行写库）；遗留风险：sidecar 若挂起无看门狗（会拖住收尾），4 人满员并发落账/长时稳定性未压测。
+- 回声潮已覆盖异常内部噪声二次放大（S4-1：`emit_filter`）；潮期内部重播增多后的听感/强度平衡未做真人试玩调平。
 - 导出模板已安装；Windows exe 与 Web 构建均已实测可加载并联机（`run_export_runtime_smoke.sh` 12/12，Chrome headless + 软件 WebGL）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。
 - 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
