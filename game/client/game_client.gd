@@ -96,6 +96,12 @@ var _quitting: bool = false
 
 
 func _ready() -> void:
+	# Web 导出（浏览器）只能走 WebSocketMultiplayerPeer，且默认连页面同主机的 8920 端口；命令行参数仍可覆盖。
+	if OS.has_feature("web"):
+		transport_mode = "ws"
+		var page_host = JavaScriptBridge.eval("window.location.hostname", true)
+		if page_host != null and str(page_host) != "":
+			host = str(page_host)
 	for arg in OS.get_cmdline_user_args():
 		var text: String = str(arg)
 		if text.begins_with("--host="):
@@ -142,7 +148,12 @@ func _connect() -> void:
 	# S3-3：enet（默认）或 ws（WebSocket，Web 导出/浏览器走此传输；端口仍为 --port）
 	if transport_mode == "ws":
 		var ws := WebSocketMultiplayerPeer.new()
-		var url: String = "ws://%s:%d" % [host, port]
+		var scheme: String = "ws"
+		if OS.has_feature("web"):
+			var is_https = JavaScriptBridge.eval("window.location.protocol === 'https:'", true)
+			if is_https != null and bool(is_https):
+				scheme = "wss"
+		var url: String = "%s://%s:%d" % [scheme, host, port]
 		var werr: int = ws.create_client(url)
 		if werr != OK:
 			print("[CLIENT] FATAL create_client(ws) err=", werr, " url=", url)

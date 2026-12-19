@@ -115,3 +115,5 @@
 | S3-5 | 遗留（S4 候选） | ⏳ | `settle.py` 移出 tick（旁路线程化）；回声潮对异常内部噪声二次放大；导出二进制运行时冒烟 + 浏览器 Web 联机实加载；真人试玩（阶段④ Go/No-Go，唯一必须由产品负责人/真人参与项） |
 
 **Sprint3 总回归入口**：`bash tests/integration/run_all.sh`（13 步；`--skip-e2e` 跳过 e2e+ws 两个慢项）。
+
+| S3-6 | 导出产物运行时实测（Windows exe 联机运行 + Web 构建 Chrome 实加载）与 Web 默认 ws/内嵌中文字体修复 | ✅ | `run_export_runtime_smoke.sh` **12/12 PASS**；`run_graybox_client_smoke.sh` 仍 PASS；ADR-008 |

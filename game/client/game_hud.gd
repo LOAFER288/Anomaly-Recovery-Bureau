@@ -3,7 +3,8 @@
 #   显示：相位、任务（target/progress/开窗/倒计时）、自身电量（本地推 4 档）/携带/槽/重量、
 #   队友模糊状态（band2 才细节，band1 只「?」+ identityMark 徽记）、倒地提示、
 #   噪声字幕（directionBand→方位 + kind + 失真模糊，无身份）、结算面板（total/recovered/奖励/unlocks，Enter/Esc 退出）。
-# 依赖：仅 Godot Control + SystemFont（系统字体回退；不引入图片/字体资源）。不引用 server/。
+# 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）。
+#   内嵌原因：Web 导出/浏览器环境拿不到系统中文字体，SystemFont 会整片显示为方框（S3 实测）。不引用 server/。
 # 用法：var h = HudScript.new(); layer.add_child(h); h.set_model({...})
 extends Control
 
@@ -22,18 +23,15 @@ const COL_DIM: Color = Color(0.62, 0.72, 0.70, 0.90)
 const COL_WARN: Color = Color(0.95, 0.45, 0.35, 0.98)
 const COL_GOOD: Color = Color(0.56, 0.87, 0.80, 0.98)
 
-var _font: SystemFont
+const HUD_FONT: Font = preload("res://game/client/assets/fonts/NotoSansSC-Regular.otf")
+
+var _font: Font
 var _model: Dictionary = {}
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_font = SystemFont.new()
-	_font.font_names = PackedStringArray([
-		"Microsoft YaHei", "Microsoft YaHei UI", "SimHei", "Noto Sans CJK SC",
-		"PingFang SC", "WenQuanYi Micro Hei", "sans-serif",
-	])
-	_font.antialiasing = TextServer.FONT_ANTIALIASING_GRAY
+	_font = HUD_FONT
 
 
 func set_model(m: Dictionary) -> void:
@@ -84,9 +82,9 @@ func _draw_mission(vs: Vector2) -> void:
 	_text(Vector2(x + 10, y + 40), "任务：回收 %s（撤离带出 ≥2 件，含目标 ≥1）" % target, COL_TEXT, 13)
 	_text(Vector2(x + 10, y + 58), "进度：%d / 2 件（在线携带）" % prog, COL_TEXT, 13)
 	if open:
-		_text(Vector2(x + 10, y + 78), "撤离窗：已开启  ▸ 距关窗 %.0f s" % countdown, COL_GOOD, 14)
+		_text(Vector2(x + 10, y + 78), "撤离窗：已开启 · 距关窗 %.0f s" % countdown, COL_GOOD, 14)
 	else:
-		_text(Vector2(x + 10, y + 78), "撤离窗：未开启  ▸ 距开窗 %.0f s" % countdown, COL_DIM, 14)
+		_text(Vector2(x + 10, y + 78), "撤离窗：未开启 · 距开窗 %.0f s" % countdown, COL_DIM, 14)
 
 
 func _draw_self(vs: Vector2):
@@ -116,7 +114,7 @@ func _draw_self(vs: Vector2):
 	for iid in carry:
 		names.append(str(iid).replace("item_", ""))
 	var carry_line: String = ("、".join(PackedStringArray(names)) if names.size() > 0 else "（空手）")
-	_text(Vector2(x + 10, y + 90), "▸ " + carry_line, COL_DIM, 12)
+	_text(Vector2(x + 10, y + 90), "· " + carry_line, COL_DIM, 12)
 	if bool(me.get("inZone", false)):
 		_text(Vector2(x + 10, y + 106), "【在撤离区内】", COL_GOOD, 13)
 

@@ -146,3 +146,14 @@
 - **产品负责人批量拍板（2026-12-19 消息："你说的这些我都确定"；并授权除真人试玩外不再逐项请示）**：D2' 做 Web 通道专项 PoC（→ 已做，结论见 ADR-006）；D5 队伍 1–4 人（沿用）；D6 死亡仅损失本局收益；D7 严格零 jump scare；D8 游戏内语音暂不做，用文本/预设喊话（`speak`）；D9 冷青灰基调 + 可访问性 Standard；安装导出模板并启动 Sprint3。后续普通技术/设计决策由主理人与专家团自决并记 ADR，仅在真实试玩/外部凭据/不可逆操作等场景请示。
 - **全量回归**：`bash tests/integration/run_all.sh` → **13 步 408s 全绿**（schema/anomaly/prediction/pred_wall/net/intent_settle/silhouette/visibility/raid_sim/unlock_persist/e2e/ws_transport/reconnect）。
 - **未验证/遗留**：`settle.py` 仍在 tick 内同步调用（S4 候选：旁路线程化）；回声潮对异常内部噪声的二次放大未做；导出后二进制运行时冒烟未做。
+
+### ADR-008：S3-6 导出产物运行时实测 + Web 浏览器实加载（修复 Web 中文缺字）
+
+- **状态**：✅ 已采纳（2026-12-19，Sprint3 补测）
+- **背景**：ADR-006 只验证了导出 exit 0，未验证产物能跑。
+- **Windows exe**：`build/windows/AnomalyRecoveryBureau.exe`（112.5MB 单文件，内嵌字体后增大）直连 ENet 服务端：`--auto-walk=1` 走到 active、截图 960×540 mean=0.074、exit 0，服务端 `JOIN`；截图目检 HUD/手电锥/视野正常。
+- **Web 构建**：Godot 4.8 Web 导出为单线程（`single-threaded, no GDExtension`），仍要求 COOP/COEP 响应头（`ensureCrossOriginIsolationHeaders:true`）。`game_client.gd` 增加：`OS.has_feature("web")` 时默认 `transport_mode=ws`、`host=window.location.hostname`，页面 `https:` 时 `wss://`。用真实 Chrome（Playwright-Core CDP，headless + SwiftShader WebGL）加载 `build/web/index.html`：控制台出现 `[CLIENT] CONNECTED → WELCOME → ROOMSTATIC → STATE_FIRST`，服务端 `TRANSPORT mode=ws` + `JOIN`。
+- **发现并修复的缺陷**：Web 首测 HUD 中文全部为方框——`SystemFont` 在浏览器环境取不到系统 CJK 字体。改为内嵌 `game/client/assets/fonts/NotoSansSC-Regular.otf`（8.3MB，OFL 1.1，附 `LICENSE-OFL.txt`），并把该字体不含的 `▸` 改为 `·`；复测 Web 与桌面截图中文渲染完整。代价：Web pck 361KB→7.96MB，exe 104.9→112.5MB。
+- **测试脚本**：`tests/integration/run_export_runtime_smoke.sh`（+`export_smoke/{coi_server.py,web_cdp_check.js}`）→ **12/12 PASS**（A: exe 6 条；B: Web 6 条）。依赖桌面会话 + 本机 Chrome + playwright-core；不入 CI。
+- **回归**：字体替换后 `run_graybox_client_smoke.sh` 仍 PASS（mean=0.0787，截图中文正常）。
+- **未验证**：Firefox/Safari、移动端浏览器、HTTPS/wss 线上反代部署、Web 端键盘输入/音频实听、导出 exe 在无 Godot 环境机器的首次启动。

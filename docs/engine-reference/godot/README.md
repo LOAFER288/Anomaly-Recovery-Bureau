@@ -422,3 +422,10 @@ SKIP_REGRESSION=1 bash tests/integration/run_silhouette_poc.sh   # 仅剪影
 - **K14 SceneMultiplayer（脱离场景树脚本）**：自定义 `SceneMultiplayer.new()` 必须 `set_root_path(NodePath("/root"))` 后 `poll()`，否则 `peer_packet` 触发 "Multiplayer root was not initialized" 错误。测试探针 `tests/integration/unlock_join_probe.gd` 已按此写。
 - **K15 预测与物理步长**：`project.godot` `physics_ticks_per_second=30` 已与 `Protocol.TICK_RATE=30` 一致；预测用 3 tick 延迟 + 900 tick 贴墙，diff=0.00000、hard=0；预测与权威位置差上限 = `PLAYER_SPEED×FLOAT_SPEED_MULT×LATENCY×dt`（12.48u），实测 12.05u。
 - **未实测**：导出 exe 运行时启动、Web 构建在浏览器内加载并联机、GPU 分项耗时。
+
+## §13 Sprint3 补测（S3-6，2026-12-19）
+
+- **K16 Web 导出格式**：4.8 Web 导出 `Build configuration: Emscripten 6.0.12, single-threaded, no GDExtension support`，默认模板要求 COOP/COEP（`ensureCrossOriginIsolationHeaders:true`）；`index.pck` 随资源增长（嵌 8.3MB 字体后 361KB→7.96MB），`index.wasm` 固定 ≈32MB。
+- **K17 Web 平台差异**：Web 导出下 `ENetMultiplayerPeer` 不可用，须用 `WebSocketMultiplayerPeer`；`SystemFont` 取不到系统中文字体（整片方框），必须内嵌 `.otf/.ttf`（`preload` 后 `draw_string` 直接可用，导入生成 `.import`）。`JavaScriptBridge.eval("window.location.hostname", true)` 可读页面主机；`OS.get_cmdline_user_args()` 在 Web 下未验证 URL 传参，客户端默认连页面同主机 8920 端口（https 页面自动 wss）。
+- **K18 无头浏览器实测**：Playwright-Core 驱动本机 Chrome（`headless:true` + `--use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist`）可运行 WebGL2 游戏并截图；`--virtual-time-budget` 截图法会停在 Godot 启动画面（虚拟时钟不等异步加载），须用 CDP 实时等待（≈18s）再截图。
+- **K19 导出 exe 参数**：导出后的 Windows exe 需 `-- --port=... --nickname=...`（`--` 后为用户参数）；不带 `--` 时全部落回默认值。

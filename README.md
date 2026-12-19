@@ -91,13 +91,14 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→net→intent_settle→silhouette→visibility→raid_sim→e2e→reconnect | 246s 全绿 |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→unlock_persist→e2e→reconnect→ws_transport | 13 步 408s 全绿 |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI/任务/结算数值 | 127 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
 | `run_reconnect_poc.sh` | 宽限内重连同 session/携带保留；过期新 session | 17 断言 |
 | `run_silhouette_poc.sh` | 剪影姿态/手势/徽记 + `[WINDOW]` 滑窗 13 条 | 双客户端 |
 | `run_gdunit4.sh` | RNG / step 确定性 / visibility 纯函数单测 | 16/16 |
 | `run_view_poc.sh all` + `run_graybox_client_smoke.sh` | 光照三档量化/假光源/可访问性/客户端截图 | 53 断言 + 截图 |
+| `run_export_runtime_smoke.sh`（S3-6） | 导出 Windows exe 联机运行（ENet）+ Web 构建 Chrome 实加载联机（ws）+ 截图 | 12 断言 |
 
 > 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、e2e、reconnect 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI。
 
@@ -128,9 +129,10 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 - **真实玩家试玩未做**（阶段④ Go/No-Go 的核心问题）：`docs/gdd/graybox-mvp-spec.md` §8 的 10 人试玩脚本待执行。
 - 灰盒简化：无门/无 toggleLight/无普通物资/无敌意共鸣与空间漂移/单只敌人/双人运输改为登载协议（Δ1–Δ22 见 spec §10.2）。
 - 本地预测已接入（S3-1），但真人键鼠手感未验证；`settle.py` 仍同步调用在 tick 内（S4 候选）；回声潮对异常内部噪声的二次放大未做（S4 候选）。
-- 导出模板已安装、Windows/Web 导出均 exit 0，但**导出后的 exe 未做运行时冒烟、Web 构建未在浏览器内实加载联机**（S4 候选）。
+- 导出模板已安装；Windows exe 与 Web 构建均已实测可加载并联机（`run_export_runtime_smoke.sh` 12/12，Chrome headless + 软件 WebGL）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
+- HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。
 - 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
-- Web 通道（D2'）已在传输层用 `--transport=ws` 实测通过（含 bot 完整结算局）；浏览器端仍需 HTTPS/wss 部署层验证。
+- Web 通道（D2'）传输层 `--transport=ws`（含 bot 完整结算局）与浏览器真实加载均已实测；Web 构建默认即 ws，页面为 https 时自动 wss。线上 HTTPS/wss 部署层未验证。
 - 产品负责人已授权（2026-12-19）：除真人试玩外，后续普通技术/设计决策由主理人按最优判断推进，不再逐项请示。
 
 ## 版本控制
