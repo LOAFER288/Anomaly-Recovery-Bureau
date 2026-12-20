@@ -19,6 +19,10 @@
 #   连接超时（connect_wait，默认 15s）或对局中服务器断开时，from_menu 的客户端不再默默退出，而是切回主菜单并
 #   通过 meta "arb_menu_error" / "arb_menu_prefill" 传回「无法连接」原因与刚才填的地址；直接 CLI 启动仍 _quit(1)。
 #   H / F1 开关游戏内帮助浮层（help_open → HUD _draw_help；开启时 Esc 先关帮助，不弹退出确认）。
+# S11（ADR-020）：程序化占位音效层（game_audio 子节点，零外部资产）——from_menu 进局 ui_start、F 手电 torch、
+#   recover/threat/settle_ok|settle_fail/ACK(drop|speak)、撤离窗开/关与 30s 警示、自身倒地/恢复（读 state healthBand）；
+#   M 任意阶段开/关静音（--mute=1 初值静音）；HUD model.muted 显示。
+# CLI 追加：--mute=1（初始静音；START 行末尾追加 mute=<bool>）。
 extends Node2D
 
 const Protocol = preload("res://game/shared/protocol.gd")
@@ -26,6 +30,7 @@ const BAL = preload("res://game/shared/balance.gd")
 const Interp = preload("res://game/client/remote_interpolator.gd")
 const Pred = preload("res://game/client/prediction.gd")
 const HudScript = preload("res://game/client/game_hud.gd")
+const GameAudio = preload("res://game/client/game_audio.gd")
 const LightingScene = preload("res://game/client/view/lighting_layer.tscn")
 
 const DIR_NAMES: Array = ["右", "右下", "下", "左下", "左", "左上", "上", "右上"]
@@ -47,6 +52,12 @@ var connect_wait: float = 15.0
 # S9-1（ADR-017）
 var from_menu: bool = false
 var help_open: bool = false
+# S11（ADR-020）：音效层与事件边沿状态
+var mute_init: bool = false
+var _prev_extraction_open: bool = false
+var _warned_this_window: bool = false
+var _prev_health_band: int = -1
+var _intent_kinds: Dictionary = {}
 
 # ---- 网络/会话 ----
 var peer: MultiplayerPeer
@@ -103,6 +114,7 @@ var lighting: ArbLightingLayer
 var camera: Camera2D
 var hud_layer: CanvasLayer
 var hud: Control
+var game_audio = null
 
 var _shot_taken: bool = false
 var _hud_accum: float = 0.0
@@ -148,6 +160,8 @@ func _ready() -> void:
 			auto_walk = text.substr(12) == "1"
 		elif text.begins_with("--transport="):
 			transport_mode = text.substr(12)
+		elif text.begins_with("--mute="):
+			mute_init = text.substr(7) == "1"
 	# 节点：灰盒绘制（layer 0）→ 光照层（layer 10）→ HUD（layer 20）→ 相机
 	graybox = ArbGrayboxDraw.new()
 	add_child(graybox)
@@ -161,6 +175,10 @@ func _ready() -> void:
 	add_child(hud_layer)
 	hud = HudScript.new()
 	hud_layer.add_child(hud)
+	# S11-2：音效层（先设初值再入树，_ready 的 READY 行即反映 --mute=1；不重复打 MUTE）
+	game_audio = GameAudio.new()
+	game_audio.muted = mute_init
+	add_child(game_audio)
 	if auto_walk:
 		torch_on = true
 	var api: MultiplayerAPI = get_multiplayer()
@@ -169,8 +187,10 @@ func _ready() -> void:
 	api.server_disconnected.connect(_on_disconnected)
 	print("[CLIENT] START pid=", OS.get_process_id(), " host=", host, " port=", port, " nick=", nickname,
 		" window=", get_viewport_rect().size, " auto_walk=", auto_walk, " from_menu=", from_menu,
-		" connect_wait=%.1f" % connect_wait)
+		" connect_wait=%.1f" % connect_wait, " mute=", mute_init)
 	_connect()
+	if from_menu:
+		game_audio.play("ui_start")
 
 
 func _connect() -> void:
@@ -229,6 +249,10 @@ func _send_intent(kind: String, extra: Dictionary) -> int:
 	intent_seq += 1
 	var msg: Dictionary = Protocol.make_intent(kind, intent_id, intent_seq, extra)
 	_send_json(msg)
+	# S11-2：记录 intent id → kind 供 ACK ok 时触发音效（drop/speak）；只留最近 32 条
+	_intent_kinds[intent_id] = kind
+	while _intent_kinds.size() > 32:
+		_intent_kinds.erase(_intent_kinds.keys()[0])
 	print("[CLIENT] INTENT id=", intent_id, " kind=", kind, " extra=", str(extra), " tick=", server_tick)
 	return intent_id
 
@@ -319,14 +343,30 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 	elif t == Protocol.MSG_STATE:
 		_on_state(data)
 	elif t == Protocol.MSG_ACK:
-		print("[CLIENT] ACK id=", int(data.get("id", -1)), " ok=", data.get("ok", false),
+		var ack_id: int = int(data.get("id", -1))
+		var ack_ok: bool = bool(data.get("ok", false))
+		var ack_kind: String = str(_intent_kinds.get(ack_id, ""))
+		_intent_kinds.erase(ack_id)
+		print("[CLIENT] ACK id=", ack_id, " ok=", ack_ok,
 			" reason=", str(data.get("reason", "")), " extractionId=", str(data.get("extractionId", "")))
+		# S11-2：drop/speak 意图被服务端接受（ACK ok）时的确认音
+		if ack_ok:
+			if ack_kind == "drop":
+				game_audio.play("drop")
+			elif ack_kind == "speak":
+				game_audio.play("speak")
 	elif t == Protocol.MSG_SETTLED:
 		settled_payload = data.get("payload", {})
 		print("[CLIENT] SETTLED total=", int(settled_payload.get("total", 0)),
 			" recovered=", settled_payload.get("recovered", []), " unlocks=", settled_payload.get("unlocks", []))
+		# S11-2：有带出收益（total>0 或 recovered 非空）→ settle_ok，否则 settle_fail
+		var settled_positive: bool = int(settled_payload.get("total", 0)) > 0 \
+			or not (settled_payload.get("recovered", []) as Array).is_empty()
+		game_audio.play("settle_ok" if settled_positive else "settle_fail")
 	elif t == Protocol.MSG_RECOVERED:
 		print("[CLIENT] EVENT recovered itemId=", str(data.get("itemId", "")), " by=", str(data.get("by", "")))
+		if str(data.get("by", "")) == session_id:
+			game_audio.play("recover")
 	elif t == Protocol.MSG_EXTRACTED:
 		print("[CLIENT] EVENT extracted by=", str(data.get("by", "")), " extractionId=", str(data.get("extractionId", "")))
 	elif t == "notice":
@@ -337,6 +377,7 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 		threat_flash_dir = clampi(int(data.get("directionBand", 0)), 0, 7)
 		print("[CLIENT] THREAT_CONFIRMED id=", int(data.get("id", -1)), " tick=", int(data.get("tick", -1)),
 			" directionBand=", threat_flash_dir)
+		game_audio.play("threat")
 
 
 func _on_state(data: Dictionary) -> void:
@@ -347,9 +388,35 @@ func _on_state(data: Dictionary) -> void:
 	last_state = data
 	if state_count == 1:
 		print("[CLIENT] STATE_FIRST tick=", server_tick, " phase=", phase, " mission=", mission)
+	# S11-2：撤离窗音效（只读服务端 mission：开/关边沿 + 倒计时 ≤30s 单次警示）
+	var ext_open: bool = bool(mission.get("extractionOpen", false))
+	var ext_cd: float = float(mission.get("countdown", 0.0))
+	if ext_open and not _prev_extraction_open:
+		game_audio.play("extract_open")
+		if ext_cd <= 30.0:
+			_warned_this_window = true
+			game_audio.play("extract_warn")
+		else:
+			_warned_this_window = false
+	elif ext_open and ext_cd <= 30.0 and not _warned_this_window:
+		_warned_this_window = true
+		game_audio.play("extract_warn")
+	elif not ext_open and _prev_extraction_open:
+		game_audio.play("extract_close")
+		_warned_this_window = false
+	_prev_extraction_open = ext_open
 	var players: Dictionary = data.get("players", {})
 	var me: Dictionary = players.get(session_id, {})
 	if not me.is_empty():
+		# S11-2：自身倒地/恢复音（只读服务端 healthBand 档位：>0 → 0 为倒地，0 → >0 为恢复；首帧不触发）
+		var hb: int = int(me.get("healthBand", -1))
+		if hb >= 0:
+			if _prev_health_band >= 0:
+				if _prev_health_band > 0 and hb <= 0:
+					game_audio.play("downed")
+				elif _prev_health_band == 0 and hb > 0:
+					game_audio.play("revive")
+			_prev_health_band = hb
 		if pred != null:
 			# S3-1：active 阶段按 ackSeq 回滚重放（带 colliders）；其余阶段跟随权威。
 			var ack: int = int(data.get("ackSeq", -1))
@@ -418,7 +485,13 @@ func _process(delta: float) -> void:
 			retry_clock += delta
 			if retry_clock >= 0.5:
 				retry_clock = 0.0
-				_connect()
+				# S11 修复（ADR-021）：上一次连接尝试仍在 CONNECTING 时不要重建 peer/重置 multiplayer_peer——
+				# 每 0.5s 重建会打断进行中的 ENet 握手，并在服务端留下半开连接占满 ENet 槽位（最多 4），
+				# 表现为第二窗口客户端十几秒连不上、直到超时释放（双窗口同时启动 + 启动变慢时必现）。
+				# 交给 ENet 自己完成握手或超时（状态转 DISCONNECTED）后再重试；总超时仍由 connect_wait 兜底。
+				var connecting: bool = peer != null and peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTING
+				if not connecting:
+					_connect()
 		else:
 			print("[CLIENT] CONNECT_TIMEOUT host=", host, " port=", port, " waited=%.1f" % elapsed,
 				" from_menu=", from_menu)
@@ -547,6 +620,7 @@ func _build_hud_model() -> Dictionary:
 		"threat": {"age": elapsed - threat_flash_t, "dir": threat_flash_dir} if threat_count > 0 else null,
 		"captions": caps,
 		"help": help_open,
+		"muted": game_audio != null and bool(game_audio.muted),
 		"settled": settled_out,
 		"menu": menu_open,
 	}
@@ -642,6 +716,11 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not ke.pressed or ke.echo:
 		return
 	var key: int = ke.keycode
+	# S11-2：M 静音开关（任何阶段含结算页都可切；不与其他键冲突）
+	if key == KEY_M:
+		if game_audio != null:
+			game_audio.toggle_mute()
+		return
 	if not settled_payload.is_empty():
 		if key == KEY_ENTER or key == KEY_KP_ENTER or key == KEY_ESCAPE:
 			_quit(0)
@@ -676,6 +755,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if battery > 0.0:
 			torch_on = not torch_on
 			print("[CLIENT] TORCH on=", torch_on)
+			game_audio.play("torch")
 	elif key == KEY_E:
 		_action_recover()
 	elif key == KEY_Q:

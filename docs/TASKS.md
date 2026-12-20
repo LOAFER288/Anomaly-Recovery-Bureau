@@ -227,3 +227,16 @@
 | S10H-2 | 新回归 `run_play_bat_pick.sh`（Windows/Git Bash；P1 伪 2.7 占位排最前 → `play.bat` 跳过并跑通短局+旁路成功；P2 `play.sh` 同理）并加入 `run_all.sh`（24→25 步） | ✅ | `run_play_bat_pick.sh` **16/16 PASS**；`run_launcher_smoke.sh` 12/12；`run_launcher_live.sh` 45/45；`run_all.sh` **25 步 935s 全绿** |
 | S10H-3 | 文档同步 | ✅ | ADR-019、本表、ROADMAP、README（快速开始故障排查 + 测试表/限制）、engine-ref §20（K53–K55）、MEMORY、工作日志 |
 | S10H-4 | 遗留 | ⏳ | 10 名外部真人 Go/No-Go 仍待组织；无 Python 3 机器上的 `:no_python` 提示实机未验；`py -3` 成功分支未验；macOS/Linux 真机 `play.sh` 未验 |
+
+## Sprint11：客户端程序化占位音效层（2026-12-20，ADR-020）
+
+> 用户 2026-12-20 实机试玩确认「双击 `play.bat` 可以正常游玩」后指示「请继续开发」。按长期授权自主选择下一增量：灰盒各项机制/联机/入口已可用，但整局无声——补齐客户端**程序化占位音效层**（零外部资产、零 jump scare、M 静音）。**只动客户端表现层**，无协议/服务端/玩法数值变更（`PROTOCOL_VERSION=2`）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S11-1 | `game/client/game_audio.gd`：GDScript 运行时合成 16-bit mono 16kHz PCM→`AudioStreamWAV`（零音频文件、固定种子 LCG 确定性）；13 cue（ui_start/torch/recover/drop/speak/extract_open/extract_warn/extract_close/threat/downed/revive/settle_ok/settle_fail）+ 4s 无缝循环环境底噪；6 路播放池、按 cue 音量 ≤ -9dB、环境 -24dB、一阶低通、峰值软限幅 0.90；`play/set_muted/toggle_mute/get_stream/cue_names`；`[AUDIO] READY/CUE/MUTE/UNKNOWN` 日志 | ✅ | `tests/integration/run_audio_poc.sh` A1 **86 检查 0 失败**（格式/时长/RMS>0.003/峰值<0.98/逐字节确定性/池赋值/静音不播放/环境循环接缝 avg_diff≈0.013、`stream_paused`/未知 cue）；`SYNTH_MS≈153–160ms`；`--check-only` rc=0 |
+| S11-2 | 客户端接入：`game_client.gd` 加 `game_audio` 子节点与事件（from_menu→ui_start、F→torch、recover by=me、ACK ok→drop/speak、THREAT_CONFIRMED→threat、SETTLED→settle_ok/fail、extractionOpen/countdown 边沿→extract_open/warn/close、`healthBand` 边沿→downed/revive）；`M` 任意阶段静音、`--mute=1` 初值、`START` 行追加 `mute=`；HUD `muted` + 提示/帮助文案补 M | ✅ | `audio_client_probe.gd` 真实服务端 14 检查 0 失败：`READY cues=13`/`CONNECTED`/`CUE torch`/`MUTE true,false`/`CUE speak`/`extract_open`/`extract_warn`/`settle_fail`/`QUIT code=0`、无 `UNKNOWN`/脚本错误；手测 `--mute=1` READY muted=true |
+| S11-3 | 测试：`audio_poc.gd` + `audio_client_probe.gd` + `run_audio_poc.sh`；接入 `run_all.sh`（25→26 步）与 `ci.yml`（launcher_smoke 后）；回归 menu_boot/exit_guard/launcher_smoke/graybox_client_smoke/launcher_live | ✅ | `run_audio_poc.sh` **22/22 PASS**（32s）；`run_menu_boot_poc.sh` 41/41；`run_exit_guard_poc.sh` 15/15；`run_launcher_smoke.sh` 12/12；`run_graybox_client_smoke.sh` PASS（真实音频驱动，mean=0.0794）；`run_launcher_live.sh` 45/45 |
+| S11-F | 修复（ADR-021）：双窗口同启时第二客户端连接被 0.5s 重连循环打断——`_process` 重试前检查 `peer.get_connection_status()==MultiplayerPeer.CONNECTION_CONNECTING` 则不再重建 peer（避免打断 ENet 握手 + 服务端半开连接占满 4 槽位）；`connect_wait` 超时/回菜单不变 | ✅ | S11 后 L2 两次复现 42/45 → 修复后同参数 L2：3 条 JOIN（tick 50/113/117）、两窗口 SETTLED/QUIT 0、`BYE joined=3 exit=0`；`run_launcher_live.sh` 45/45；`run_menu_boot_poc.sh` 41/41（死端口路径）；基线 f83c47c 同参数对照通过（既有隐患被时序触发） |
+| S11-4 | 回归/文档/提交：ADR-020、本表、ROADMAP、README（状态/声音条/键位 M/测试命令与表/CI 实况/限制边界）、engine-ref §21、MEMORY/日志；记录用户试玩确认；查 GitHub Actions | ✅ | 重导出当前代码 exe（112,814,512 B）/Web（`index.pck` 8,269,732 B 含 game_audio）+ `run_export_runtime_smoke.sh` 18/18；`run_all.sh` **26 步 948s 全绿**（audio 33s）；Actions 最近 push（f83c47c）success（schema-contract 真跑，godot-checks 因 `vars.GODOT_4_8_URL` 未配置 skipped）；提交已推送（ADR-020/021） |
+| S11-5 | 遗留（S12 候选） | ⏳ | 10 名外部真人 Go/No-Go 仍待组织（用户已口头确认单人能正常玩）；S12 候选：4 人满员+听伥联机压测与 bot 躲敌/难度调平、同时断线风暴、`wss` 线上反代部署、Firefox/Safari/移动端、CI 配置 `GODOT_4_8_URL` 让 Godot 步骤真跑、guard 低配机标定、潮期听感调平、真人试听音效调平/音量滑杆与静音持久化 |

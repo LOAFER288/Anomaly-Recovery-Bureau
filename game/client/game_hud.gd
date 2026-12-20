@@ -9,6 +9,7 @@
 #     四边红色渐隐叠条 + 屏幕中心朝向箭头 + 顶部方位字样，1.2s 线性衰减；只读 model，不推导。
 #   S9-1（ADR-017）：开局简报（phase=="prepare" 时居中卡片：任务目标/撤离规则/键位速览）与
 #     帮助浮层（model.help=true 时盖在最上层：完整键位、倒地/失败规则；H/F1 开关由客户端维护）。
+#   S11（ADR-020）：模型 model.muted → 底部操作提示追加「M 静音 / 已静音 M」；帮助浮层键位表补「静音 M 开/关提示音」。
 # 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）。
 #   内嵌原因：Web 导出/浏览器环境拿不到系统中文字体，SystemFont 会整片显示为方框（S3 实测）。不引用 server/。
 # 用法：var h = HudScript.new(); layer.add_child(h); h.set_model({...})
@@ -167,6 +168,7 @@ func _draw_help(vs: Vector2) -> void:
 		["放下", "Q 放下最后一件携带物", "喊话", "T 喊话（会暴露位置）"],
 		["手势", "1 停 · 2 跟我走 · 3 危险", "手势", "4 我没事 · 5 需救援 · 6 照这边"],
 		["帮助", "H / F1", "退出", "Esc（确认浮层 Enter 退出）"],
+		["静音", "M 开/关提示音", "", ""],
 	]
 	var ry: float = y + 142.0
 	for r_v in rows:
@@ -296,6 +298,11 @@ func _draw_captions(vs: Vector2) -> void:
 
 func _draw_hint(vs: Vector2) -> void:
 	var hint: String = "WASD 移动 · 鼠标瞄准 · E 拾取 · Q 丢弃 · F 手电 · 1–6 手势 · T 喊话 · H 帮助 · 撤离区+开窗自动登载 · Esc 退出确认"
+	# S11（ADR-020）：操作提示末尾追加静音状态（model.muted 由客户端 game_audio 提供）
+	if bool(_model.get("muted", false)):
+		hint += " · 已静音 M"
+	else:
+		hint += " · M 静音"
 	_text(Vector2(14.0, vs.y - 184.0), hint, Color(0.62, 0.72, 0.70, 0.75), 12)
 
 

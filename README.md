@@ -2,7 +2,7 @@
 
 2D 俯视角 · 多人合作（1–4 人）· PvE · 搜打撤 · 恐怖探索 · Godot 4.8 原生
 
-> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。**S10 起这条「真机」路径有自动实测**：真实窗口经主菜单打完一局（`--loop` 两轮 / 双窗口 / 导出 exe）、浏览器（Chrome）里真实鼠标点击主菜单「开始游戏」入局，全部 PASS。**S10 修订**：修复了「双击 `play.bat` 只弹黑窗停在『请按任意键继续』」——启动器与 `play.sh` 改为实测候选、跳过旧 Python 2/商店占位符，并把同一个 Python 3 传给服务端结算旁路（见「快速开始」故障排查）。
+> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。**S10 起这条「真机」路径有自动实测**：真实窗口经主菜单打完一局（`--loop` 两轮 / 双窗口 / 导出 exe）、浏览器（Chrome）里真实鼠标点击主菜单「开始游戏」入局，全部 PASS。**S10 修订**：修复了「双击 `play.bat` 只弹黑窗停在『请按任意键继续』」——启动器与 `play.sh` 改为实测候选、跳过旧 Python 2/商店占位符，并把同一个 Python 3 传给服务端结算旁路（见「快速开始」故障排查）。**S11 起有声音**：客户端内置程序化占位音效（零外部资产，`game_audio.gd` 合成 13 个提示音 + 低音量环境底噪；`M` 静音、`--mute=1` 初始静音、默认全部柔和 ≤ -9dB、零 jump scare）——菜单入局/手电/回收/放下/喊话/受击/倒地/恢复/撤离窗开与 30s 警示/结算成功失败都有提示音。**用户 2026-12-20 实机试玩确认：双击 `play.bat` 可正常游玩**。
 > 尚未验证：真实玩家试玩（Go/No-Go）、精细美术/音频、4 人长时稳定性、公开服务器部署。
 > 立项方案：[《项目立项与开发方案》](docs/PROJECT-CHARTER.md) ｜ 灰盒唯一执行口径：[docs/gdd/graybox-mvp-spec.md](docs/gdd/graybox-mvp-spec.md)
 
@@ -40,6 +40,8 @@ python tools/launcher/play_launcher.py --help
 - **本地预测（S3-1）**：`active` 阶段本地玩家走 `prediction.gd`（同一 `ArbStep` + colliders + 负重移速本地重算，30Hz 输入节拍，按 `ackSeq` 和解）；远端仍 100ms 插值。
 - **双传输（S3-3 / D2'）**：服务端/客户端/bot 支持 `--transport=enet`（默认，UDP）或 `--transport=ws`（WebSocket，浏览器/Web 导出通道）；消息层完全相同。已实测 `--export-release` 导出 Windows 单文件 exe 与 Web 构建（`build/` 不入库）。
 - **入口与上手（S9，ADR-017）**：主菜单（昵称/服务器/开始/退出 + 设置记忆）→ 对局；本地一键启动器 `play_launcher.py`（自动挑空闲端口、起服、开客户端、等待就绪、收尾、可选 `--loop` 再来一局/`--bots` 自动队友/`--exe` 导出客户端）；开局 10 秒简报卡；`H`/`F1` 帮助浮层；连接超时/断线自动回菜单显示原因并预填；HUD 任务目标显示中文类别（回声罐/噤声偶/镜苔/浮石）。
+- **声音（S11，ADR-020）**：`game/client/game_audio.gd` 运行时合成 16-bit mono 16kHz PCM 写 `AudioStreamWAV`（不读任何音频文件）：13 个提示音（`ui_start` 入局 / `torch` 手电 / `recover` 回收 / `drop` 放下 / `speak` 喊话 / `extract_open` 开窗 / `extract_warn` 倒计时≤30s / `extract_close` 关窗 / `threat` 受击 / `downed` 倒地 / `revive` 救起 / `settle_ok` 结算成功 / `settle_fail` 结算失败）+ 4s 无缝循环环境底噪（-24dB）；6 路播放池轮询、按 cue 限幅（≤ -9dB）与一阶低通，零 jump scare；`M` 任意阶段开/关静音（底部提示与帮助浮层可见「已静音 M」），`--mute=1` 初始静音。日志 `[AUDIO] READY/CUE/MUTE/UNKNOWN`。
+- **S11 顺带修复（ADR-021）**：双窗口同时启动时第二窗口偶尔/必现连接 15s 超时（S11 音效层让启动变慢后触发）——根因是未连接时每 0.5s 重建 `ENetMultiplayerPeer` 打断进行中的握手，被弃尝试在服务端 `MAX_CLIENTS=4` 留下半开连接占满槽位；现在只在 `CONNECTING` 结束（断开）后才重建，双窗口 3 人恢复同时入房。
 - **入口真机验证（S10，ADR-018）**：真窗口经主菜单入局并结算（含 `--loop` 换种子两轮、双窗口 3 人、导出 exe 客户端）；Web 构建（`build/web/`，静态服务即可，建议同源反代）打开即主菜单、预填页面主机:8920，真实鼠标点击「开始游戏」经 ws 入局；菜单提供 `[MENU] LAYOUT` 坐标供自动化点击，`--menu-auto-start=1` 为 QA 专用（保留菜单并走真实开始回调）。
 
 ## 快速导航
@@ -95,6 +97,7 @@ godot --headless --path . -s res://game/client/game_bot.gd -- --port=8920 --role
 | `1`–`6` | 预设手势：停 / 跟我走 / 危险 / 我没事 / 需救援 / 照这边（`gesture`） |
 | `T` | 预设喊话（`speak`，产生 voice 信号） |
 | `H` / `F1` | 开关操作帮助浮层（查看时不暂停；帮助开着时 `Esc` 先关帮助） |
+| `M` | 开/关提示音与环境底噪（任何阶段含结算页；静音时 HUD 提示显示「已静音 M」） |
 | 走进撤离区 | 窗口开启时自动请求撤离（`extract`，≤2Hz；服务端按登载协议裁决） |
 | `Esc` | 行动中打开/关闭「退出确认」浮层（联机不暂停）：浮层内 `Enter` 确认退出（放弃本局，不结算）· `Esc` 返回 |
 | 关窗（窗口关闭按钮） | 行动中同样被拦为退出确认浮层；已结算或未入局时直接退出 |
@@ -116,6 +119,8 @@ godot --headless --path . --export-release "Web" build/web/index.html
 bash tests/integration/run_launcher_smoke.sh
 # 启动器解释器探测（Windows/Git Bash）：PATH 最前放假 python → play.bat/play.sh 应跳过并选中真 Python 3 跑通短局
 bash tests/integration/run_play_bat_pick.sh
+# 程序化占位音效层（PCM 合成单测 + 真服务端/headless 客户端事件接入）
+bash tests/integration/run_audio_poc.sh
 # 导出产物冒烟（先导出）：Windows exe 联机 + Web 构建 Chrome 真实点击主菜单入局（需 Chrome + playwright-core）
 bash tests/integration/run_export_runtime_smoke.sh
 # 启动器真窗口闭环（需桌面显示环境 + 已导出 exe）：单窗口经菜单+机器人+--loop 两轮 / 双窗口 3 人 / exe 客户端
@@ -129,10 +134,11 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**launcher_smoke**→**play_bat_pick**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 25 步 935s 全绿（Sprint10 修订） |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**audio**→**launcher_smoke**→**play_bat_pick**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 26 步 948s 全绿（Sprint11） |
 | `run_menu_boot_poc.sh`（S9-1 / S10-5） | 真实 `main_client.tscn` + `game_client.tscn`（headless）+ 真服务端：菜单就绪、非法地址被拒、点开始切场景（from_menu）、入局收 state、设置落盘、H 开关帮助（HUD model 同步）、帮助开着 Esc 只关帮助；连接失败回菜单探针（CONNECT_TIMEOUT→RETURN_MENU→错误提示/预填/旧客户端释放）；**P3** 主场景 + `--menu-auto-start=1`（保留菜单、LAYOUT、走真实开始回调、from_menu=true 入局退出 0） | 41 断言 |
 | `run_launcher_smoke.sh`（S9-2） | `play_launcher.py` 无窗口路径（`--players 0 --bots 2`）：自动挑端口、起服 READY、2 机器人 A/B、短窗关窗失败结算、SERVER_DONE（settled_hold/failed）、BYE joined=2、机器人 DONE code=0 settled=true；空客户端配置立即失败 | 12 断言 |
 | `run_play_bat_pick.sh`（S10 修订，ADR-019；Windows/Git Bash，其它平台 SKIP） | `play.bat` / `play.sh` 解释器探测：PATH 最前放伪 python（模拟旧 2.7/坏解释器）→ 被跳过不执行、选中真 Python 3；短局机器人跑通且服务端结算旁路 `settle.py` 用 Python 3 成功落账（`SETTLE rows=1`、无 `SETTLE_ERROR`/`SyntaxError`/编码错误） | 16 断言（P1 11 / P2 5） |
+| `run_audio_poc.sh`（S11，ADR-020） | A1 `game_audio.gd` 单测：13 cue 流格式/时长/RMS>0.003/峰值不削波/逐字节确定性/播放池赋值/静音不播放/环境循环无缝（`stream_paused` 静音）/未知 cue；A2 真服务端 + headless 客户端（`--window-open 2 --window-close 8 --quit-after=27`）：`READY cues=13`、`F→CUE torch`、`M→MUTE true/false`、`T→ACK ok→CUE speak`、`extract_open`/`extract_warn`/`settle_fail`、`QUIT code=0`、无 `UNKNOWN`/脚本错误 | 22 断言（A1 86 检查、A2 14 检查） |
 | `run_launcher_live.sh`（S10-3，桌面会话） | 启动器**真窗口**闭环：L1 单窗口经菜单（`--menu-auto-start`）+ 1 机器人 + `--loop` 两轮（新种子、2×SETTLED/QUIT 0/BYE exit=0、settings 落盘）；L2 双窗口（玩家1/玩家2）+ 1 机器人=3 人、独立设置文件；L3 导出 exe 经菜单进入结算 | 45 断言（L1 26 / L2 11 / L3 8） |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI（含听伥静态灯不钉死/不抖振）/任务/结算数值 | 129 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
@@ -152,7 +158,7 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 | `run_enemy_raid_poc.sh`（S8） | 1 服务端 + 听伥 1 只（`--enemy-count=1`，TEST_OVERRIDE 摆位）+ 2 机器人（victim 站桩开手电 / rescuer 走近救援）：受击 `threatConfirmed` 专发不广播、倒地→3s 救起→无敌、转追救援者、团灭失败结算与账本 | 33 断言（墙钟 ≈52s） |
 | `run_tenplayer_rehearsal.sh`（S6-3） | 10 个自动玩家按 `seed_book.json` 3 波（10/10/6 人）实跑 15 场共用一本账：排期/种子差异/逐场落账/跨局解锁 150 | 32 断言（≈16 分钟，不入 CI） |
 
-> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。CI（GitHub Actions）已接 schema、gdUnit4、raid_sim、tide_secondary、settle_async、settle_timeout、sidecar_guard、settle_contention、exit_guard、e2e、reconnect、pred_wall、unlock_persist、join_async、enemy_raid、menu_boot、launcher_smoke、ws_transport、fullroom 步骤，但**未在 GitHub runner 实跑**；窗口类测试因无显示环境不入 CI（`run_launcher_live.sh`、`run_export_runtime_smoke.sh`、`run_graybox_client_smoke.sh` 等，需桌面会话/Chrome），10 人彩排（≈16 分钟整局）也不入 CI。
+> 本机 git-bash 直启 Godot console exe 偶发 `rc=127 (No such file or directory)`；脚本支持 `GODOT_BIN=<路径或 shim>` 覆盖。**CI（GitHub Actions）实况（2026-12-20 查 API：最近 6 次 push 全部 success）**：`schema-contract`（协议字段白名单等）在 GitHub runner 真实执行并通过；`godot-checks`（逐脚本语法门 + gdUnit4 + e2e 等全部 Godot 步骤，已含 menu_boot / launcher_smoke / **audio** / ws_transport）因仓库变量 `vars.GODOT_4_8_URL` 未配置而 `skipped`（`godot-prerequisite` 打 warning）——**Godot 诸步骤仍未在 GitHub runner 实跑**，待配置该变量。窗口类测试因无显示环境不入 CI（`run_launcher_live.sh`、`run_export_runtime_smoke.sh`、`run_graybox_client_smoke.sh` 等，需桌面会话/Chrome），10 人彩排（≈16 分钟整局）也不入 CI。
 
 ## 技术栈（D1=B：Godot 4.8 原生）
 
@@ -188,7 +194,8 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 - 导出模板已安装；Windows exe 与 Web 构建均已用当前代码重导出实测可加载并联机（`run_export_runtime_smoke.sh` 18/18，Chrome headless + 软件 WebGL；Web 走「主菜单 → 真实点击开始 → ws 入局」）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。
 - 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
-- **S9/S10 可玩入口的验证边界**：S10 已用真机自动实测——真窗口经主菜单入局并结算（`run_launcher_live.sh` 45/45：单窗口+1 机器人+`--loop` 两轮新种子、双窗口 3 人、导出 exe 经菜单；`--menu-auto-start=1` 走真实「开始游戏」回调而非人手鼠标）、浏览器（Chrome headless + 软件 WebGL）真实鼠标点击主菜单入局（`run_export_runtime_smoke.sh` 18/18，主菜单/对局双截图）；主菜单 headless 驱动与失败回菜单共 41 断言（含主场景 P3）。**S10 修订（ADR-019）**：已按资源管理器真实 PATH（`E://CADD//autodock4.2.6//python.exe` 2.7.11 排最前）实测修复——`play.bat` 选中 `E://PYMOL//python.exe` 3.10.20 → READY → `SETTLE rows=1.0` → `BYE exit=0`，窗口路径到 `[MENU] READY/LAYOUT`（`run_play_bat_pick.sh` 16/16、`run_launcher_smoke.sh` 12/12、`run_launcher_live.sh` 45/45）；**仍未验证**：无任何 Python 3 的机器的 `:no_python` 提示、`py -3` 成功分支、macOS/Linux 真机 `play.sh`。**仍未验证**：真人手点一遍 `play.bat`（cmd 窗口体验、鼠标/键盘/输入法、结算页 Enter、`--loop` 问询）、桌面窗口的真实键鼠注入、`--bots` 是脚本化 A/B 机器人（非真人队友）、多显示器/DPI 缩放；菜单/简报/帮助截图仅目检，无像素级断言。
+- **S11 验证边界（含 ADR-021）**：修复后 `run_launcher_live.sh` 45/45（L2 双窗口+机器人恢复同刻入房）、`run_export_runtime_smoke.sh` 18/18（重导出 exe/Web 后）、`run_all.sh` 26 步全绿；**声音层**只验证了 PCM 数学量（时长/RMS/峰值/不削波/逐字节确定性/环境循环接缝）+ 播放池/静音/环境暂停状态 + 真实服务端下的事件接线日志（`run_audio_poc.sh` 22/22）；**未验证**：真人戴耳机的主观听感与音量平衡（是否悦耳/是否够紧张）、真实声卡输出、`--mute=1` 的集成断言（仅手测 READY muted=true 与单测覆盖）、`threat/downed/revive` 的端到端触发（A2 关敌人且无受击）、静音偏好持久化、独立音量滑杆/音量键。音色是程序化合成的占位音效（正弦/三角/低通噪声），不是最终音频资产，待 Vertical Slice 由音频正式设计替换。
+- **S9/S10 可玩入口的验证边界**：S10 已用真机自动实测——真窗口经主菜单入局并结算（`run_launcher_live.sh` 45/45：单窗口+1 机器人+`--loop` 两轮新种子、双窗口 3 人、导出 exe 经菜单；`--menu-auto-start=1` 走真实「开始游戏」回调而非人手鼠标）、浏览器（Chrome headless + 软件 WebGL）真实鼠标点击主菜单入局（`run_export_runtime_smoke.sh` 18/18，主菜单/对局双截图）；主菜单 headless 驱动与失败回菜单共 41 断言（含主场景 P3）。**S10 修订（ADR-019）**：已按资源管理器真实 PATH（`E://CADD//autodock4.2.6//python.exe` 2.7.11 排最前）实测修复——`play.bat` 选中 `E://PYMOL//python.exe` 3.10.20 → READY → `SETTLE rows=1.0` → `BYE exit=0`，窗口路径到 `[MENU] READY/LAYOUT`（`run_play_bat_pick.sh` 16/16、`run_launcher_smoke.sh` 12/12、`run_launcher_live.sh` 45/45）；**仍未验证**：无任何 Python 3 的机器的 `:no_python` 提示、`py -3` 成功分支、macOS/Linux 真机 `play.sh`。**仍未验证**：~~真人手点一遍 `play.bat`~~（**2026-12-20 用户本人实机试玩后确认「可以正常游玩」**——非盲测、非第三方，只作「双击入口可用」的口头冒烟证据，不计入 10 人 Go/No-Go）、桌面窗口的真实键鼠注入、`--bots` 是脚本化 A/B 机器人（非真人队友）、多显示器/DPI 缩放；菜单/简报/帮助截图仅目检，无像素级断言。
 - Web 构建（已用当前代码重导出）：打开即主菜单（预填页面主机:8920、网页版说明），Chrome 里真实点击「开始游戏」→ ws 入局已验证；**未验证**：Firefox/Safari、移动端触屏、HTTPS/wss 线上反代部署、Web 输入框的 IME/剪贴板（昵称默认「回收员」，设置写 IndexedDB）。
 - Web 通道（D2'）传输层 `--transport=ws`（含 bot 完整结算局）与浏览器真实加载均已实测；Web 构建默认即 ws，页面为 https 时自动 wss。线上 HTTPS/wss 部署层未验证。
 - 产品负责人已授权（2026-12-19）：除真人试玩外，后续普通技术/设计决策由主理人按最优判断推进，不再逐项请示。

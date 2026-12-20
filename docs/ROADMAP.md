@@ -138,3 +138,12 @@
 - 修复：`play.bat`/`play.sh` 逐个**实测**候选解释器（≥3.8、跳过 WindowsApps 占位符、`call` 防 `.bat` 候选吞输出）；启动器 `child_env()` 把自身解释器目录前置到子进程 PATH 并强制 UTF-8 IO；入口版本守卫；失败提示「按键盘任意键关闭（鼠标点击无效）」。
 - 证据：真实资源管理器 PATH 复现→修复后同 PATH 跑通（`E://PYMOL//python.exe` 3.10.20 → READY → `SETTLE rows=1.0` → `BYE exit=0`；窗口路径 `MENU READY/LAYOUT`）；新 `run_play_bat_pick.sh` 16/16；`run_launcher_smoke.sh` 12/12；`run_launcher_live.sh` 45/45；`run_all.sh` 25 步 935s 全绿。
 - 下一关卡不变：阶段④ 10 名外部真人 Go/No-Go（材料就绪、待组织）；S11 候选：4 人满员+听伥压测、真人躲敌/听伥难度调平、同时断线风暴、`wss` 线上部署、Firefox/Safari/移动端、CI runner 实跑、guard 低配机标定、潮期听感调平。
+
+## 2026-12-20 上午更新（Sprint11：客户端程序化占位音效层）
+
+- 用户实机试玩确认「双击 `play.bat` 可以正常游玩」并指示继续开发 → 阶段④→⑤之间补第一块体验层：**S11 声音（ADR-020，只动客户端表现层，无协议/服务端/数值变更）**。
+  - `game_audio.gd` 运行时合成 16-bit mono 16kHz PCM（零外部资产、固定种子确定性）：13 个柔 cue（≤ -9dB）+ 4s 无缝循环环境底噪（-24dB），6 路播放池，D7 零 jump scare。
+  - 接入真实事件（ui_start/torch/recover/drop/speak/threat/extract_open/warn/close/downed/revive/settle_ok/fail）；`M` 任意阶段静音、`--mute=1`、HUD「M 静音 / 已静音 M」与帮助浮层说明。
+  - 证据：`run_audio_poc.sh` **22/22**（A1 86 检查 / A2 14 检查）；menu_boot 41/41、exit_guard 15/15、launcher_smoke 12/12、窗口冒烟 PASS、launcher_live 45/45；`run_all.sh` **26 步 948s 全绿**。
+  - CI 实况（查 GitHub API）：最近 6 次 push 全部 success；`schema-contract` 在 GitHub runner 真跑通过；`godot-checks` 因 `vars.GODOT_4_8_URL` 未配置 skipped（Godot 步骤仍未在 runner 实跑）。
+- 下一关卡不变：阶段④ 10 名外部真人 Go/No-Go（材料就绪、待组织；用户本人试玩确认仅作双击入口可用口头证据，不计入）；S12 候选：4 人满员+听伥压测、真人躲敌/听伥难度调平、同时断线风暴、`wss` 线上部署、Firefox/Safari/移动端、CI 配 `GODOT_4_8_URL` 实跑、guard 低配机标定、潮期听感调平、真人试听音效调平与音量设置。

@@ -136,6 +136,10 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_launcher_smoke.sh
+      - name: 回归：程序化占位音效层（S11，零外部资产 PCM 合成单测 + 真实客户端事件接入，22 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_audio_poc.sh
       - name: 回归：WebSocket 传输通道（S3-3 / D2'，server --transport=ws + bot 完整结算局）
         run: |
           set -e
