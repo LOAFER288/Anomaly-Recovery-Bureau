@@ -62,6 +62,28 @@ const FLASHLIGHT_RANGE_FACTOR_MID: float = 0.80
 const FLASHLIGHT_RANGE_FACTOR_LOW: float = 0.55
 const FLASHLIGHT_CONE_DEG: float = 90.0
 const INPUT_FLAG_TORCH: int = 1
+# S12（ADR-022）：姿态输入位（flags 位掩码：bit0 手电 / bit1 潜行 / bit2 奔跑；同时按下潜行优先）
+const INPUT_FLAG_CROUCH: int = 2
+const INPUT_FLAG_SPRINT: int = 4
+const STANCE_WALK: int = 0
+const STANCE_CROUCH: int = 1
+const STANCE_SPRINT: int = 2
+# 移速倍率（相对基础 120u/s，再乘负重/浮石 speedMult）：潜行慢而静、奔跑快而吵
+const STANCE_CROUCH_SPEED_MULT: float = 0.55
+const STANCE_SPRINT_SPEED_MULT: float = 1.50
+# 脚步噪声（按姿态）：潜行 0.10 < ENEMY_HEAR_MIN_INTENSITY 0.15 → 听觉完全听不到；奔跑 0.55（半径≈201u）
+const STANCE_CROUCH_STEP_INTERVAL_S: float = 0.70
+const STANCE_CROUCH_STEP_INTENSITY: float = 0.10
+const STANCE_SPRINT_STEP_INTERVAL_S: float = 0.32
+const STANCE_SPRINT_STEP_INTENSITY: float = 0.55
+# 听伥视觉对潜行者的探测距离倍率（蹲伏 0.6×）
+const STANCE_CROUCH_SIGHT_MULT: float = 0.60
+# 近战命中扇形半角（度）：以玩家瞄准方向为中轴 ±70°
+const MELEE_ARC_HALF_DEG: float = 70.0
+# 敌人（听伥）生命与受击：基础 120；近战 40/75、远程 22/60、投掷 80/120
+const ENEMY_HP: int = 120
+# 高价值撤离判定：带出异常回收价值合计 ≥ 15（任务目标回声罐 10 + 任一其他 ≥5）计入里程碑次数
+const HIGH_VALUE_EXTRACTION_VALUE: int = 15
 
 # ---- 观察者视野（visibility.gd 默认值，不改变既有 band 行为）----
 const NEAR_RADIUS: float = 60.0

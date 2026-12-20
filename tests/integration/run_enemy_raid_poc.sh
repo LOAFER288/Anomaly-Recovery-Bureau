@@ -4,7 +4,8 @@
 #   prepare 10s → active 20s 听伥激活 → chase → 命中×2（healthBand 2→1→0 倒地，只给受击者发 threatConfirmed）→
 #   B 走近 A 30u 内站定 → 3s 救起（healthBand=1 + 4s 无敌 + rescue 噪声）→ 听伥近身接触转追 B → B 倒地 → A 再倒 → teamWiped。
 #   断言全部条目由 tests/integration/enemy_raid_check.py 打印（①–⑦，见其文件头）。
-# 说明（TEST OVERRIDE，服务端日志均标注）：--enemy-count=1 --enemy-at=128,144 --tick-limit=3600 --rejoin-grace=2。
+# 说明（TEST OVERRIDE，服务端日志均标注）：--enemy-count=1 --enemy-at=128,144 --tick-limit=3600 --rejoin-grace=2 --starter-gear=0
+#   （S12 起入局默认发新兵装；本 S8 受击/救援用例保持裸装口径：--starter-gear=0 关闭装备，护甲不吸收伤害）。
 #   机器人的 --torch=1 / --enemy-mode=victim|rescuer 为 S8 新增受控行为（默认空=旧行为）。
 # 用法：bash tests/integration/run_enemy_raid_poc.sh   （PASS=0 / FAIL 非 0）
 set -uo pipefail
@@ -32,7 +33,7 @@ for attempt in 1 2 3; do
   : > "$LOG_DIR/server.log"
   "$GODOT_BIN" --headless --path "$PROJECT_ROOT" -s res://game/server/raid_room_server.gd -- \
     --port="$PORT" --seed="$SEED" --enemy-count=1 --enemy-at="$ENEMY_AT" --rejoin-grace=2 \
-    --tick-limit="$TICK_LIMIT" --db="$DB" \
+    --starter-gear=0 --tick-limit="$TICK_LIMIT" --db="$DB" \
     > "$LOG_DIR/server.log" 2>&1 &
   SERVER_PID=$!
   for _ in $(seq 1 160); do

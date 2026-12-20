@@ -3,7 +3,7 @@
 #   运行时用 GDScript 合成 16-bit mono PCM（固定 16000Hz，自实现确定性噪声 LCG，不用全局 randf）
 #   写入 AudioStreamWAV；在真实客户端事件上播放短促柔和的提示音。
 #   D7 严格零 jump scare：全部柔化波形（正弦/三角）+ 指数衰减 + 一阶低通，单条 cue ≤ -8dB，环境底噪 -24dB。
-#   组成：13 个 cue（CUES 表）+ 1 条 4s 无缝循环环境底噪（棕/粉噪两级低通 + 55Hz 极轻嗡声，首尾 0.25s 交叉淡化）。
+#   组成：18 个 cue（CUES 表：S11 13 个 + S12 战斗 5 个 swing/shot/boom/heal/buy）+ 1 条 4s 无缝循环环境底噪（棕/粉噪两级低通 + 55Hz 极轻嗡声，首尾 0.25s 交叉淡化）。
 #   接口：play(cue) / set_muted(v) / toggle_mute() / get_stream(cue) / get_ambient_stream() / cue_names() / CUES
 #   日志约定（测试 grep 依赖，保持稳定）：
 #     [AUDIO] READY cues=<N> muted=<bool> ambient=true rate=<rate>
@@ -25,6 +25,7 @@ const PEAK_CLAMP: float = 0.90   # 软限幅：保证编码前不削波（严格
 const CUES: Array[String] = [
 	"ui_start", "torch", "recover", "drop", "speak", "extract_open", "extract_warn",
 	"extract_close", "threat", "downed", "revive", "settle_ok", "settle_fail",
+	"swing", "shot", "boom", "heal", "buy",
 ]
 
 # 每个 cue 的播放音量（全部 ≤ -8dB；占位层克制、不刺耳）
@@ -32,6 +33,8 @@ const VOLUME_DB: Dictionary = {
 	"ui_start": -12.0, "torch": -14.0, "recover": -11.0, "drop": -13.0, "speak": -12.0,
 	"extract_open": -10.0, "extract_warn": -9.0, "extract_close": -11.0, "threat": -9.0,
 	"downed": -10.0, "revive": -11.0, "settle_ok": -10.0, "settle_fail": -10.0,
+	# S12（ADR-022）战斗/交互占位音（仍全部 ≤ -8dB、柔化低通、零 jump scare）
+	"swing": -14.0, "shot": -11.0, "boom": -9.0, "heal": -13.0, "buy": -13.0,
 }
 
 var muted: bool = false
@@ -234,6 +237,39 @@ func _build_cue(cue: String) -> AudioStreamWAV:
 			_tone(buf, 0.36, 0.44, 220.00, -1.0, 0.26, 0.24, 0, 0.014)
 			_tone(buf, 0.36, 0.44, 220.00, -1.0, 0.09, 0.24, 1, 0.014)
 			_lowpass(buf, 1600.0)
+		"swing":
+			# S12：近战挥击——短促低通风声（带通噪声 + 180→120Hz 下沉），约 0.14s
+			buf = _new_buf(0.14)
+			_noise_burst(buf, 0.0, 0.12, 0.22, 0.035, 0.012)
+			_tone(buf, 0.0, 0.10, 180.0, 120.0, 0.18, 0.03, 0, 0.010)
+			_lowpass(buf, 1100.0)
+		"shot":
+			# S12：钉枪/霰弹——低通噪声爆点 + 150→70Hz 闷响（无尖锐高频），约 0.18s
+			buf = _new_buf(0.18)
+			_noise_burst(buf, 0.0, 0.14, 0.34, 0.030, 0.002)
+			_tone(buf, 0.0, 0.16, 150.0, 70.0, 0.30, 0.045, 0, 0.004)
+			_lowpass(buf, 1600.0)
+		"boom":
+			# S12：投掷物爆炸——低频隆隆（90→45Hz + 两级低通噪声），约 0.45s，柔和但够低沉
+			buf = _new_buf(0.45)
+			_tone(buf, 0.0, 0.42, 90.0, 45.0, 0.36, 0.12, 0, 0.008)
+			_tone(buf, 0.0, 0.30, 135.0, 60.0, 0.16, 0.09, 1, 0.008)
+			_noise_burst(buf, 0.0, 0.32, 0.20, 0.07, 0.006)
+			_lowpass(buf, 700.0)
+		"heal":
+			# S12：使用医疗用品——柔和上行双音（G4→C5），约 0.34s
+			buf = _new_buf(0.34)
+			_tone(buf, 0.00, 0.20, 392.00, -1.0, 0.20, 0.11, 1, 0.012)
+			_tone(buf, 0.00, 0.20, 392.00, -1.0, 0.10, 0.11, 0, 0.012)
+			_tone(buf, 0.12, 0.22, 523.25, -1.0, 0.22, 0.13, 1, 0.012)
+			_tone(buf, 0.12, 0.22, 523.25, -1.0, 0.10, 0.13, 0, 0.012)
+			_lowpass(buf, 2200.0)
+		"buy":
+			# S12：补给商店购买成功——轻快双音（E5→A5 短脉冲），约 0.20s
+			buf = _new_buf(0.20)
+			_tone(buf, 0.00, 0.09, 659.25, -1.0, 0.18, 0.045, 1, 0.004)
+			_tone(buf, 0.09, 0.10, 880.00, -1.0, 0.18, 0.050, 1, 0.004)
+			_lowpass(buf, 2600.0)
 		_:
 			buf = _new_buf(0.08)
 			_tone(buf, 0.0, 0.07, 220.0, -1.0, 0.2, 0.03, 0)

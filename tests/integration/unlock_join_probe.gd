@@ -58,7 +58,7 @@ func _initialize() -> void:
 
 
 func _on_connected() -> void:
-	var hello: Dictionary = {"t": "hello", "protocolVersion": 2, "nickname": nickname}
+	var hello: Dictionary = {"t": "hello", "protocolVersion": 3, "nickname": nickname}
 	api.send_bytes(JSON.stringify(hello).to_utf8_buffer(), 1, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
 	hello_sent_ms = Time.get_ticks_msec()
 

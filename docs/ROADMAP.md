@@ -147,3 +147,12 @@
   - 证据：`run_audio_poc.sh` **22/22**（A1 86 检查 / A2 14 检查）；menu_boot 41/41、exit_guard 15/15、launcher_smoke 12/12、窗口冒烟 PASS、launcher_live 45/45；`run_all.sh` **26 步 948s 全绿**。
   - CI 实况（查 GitHub API）：最近 6 次 push 全部 success；`schema-contract` 在 GitHub runner 真跑通过；`godot-checks` 因 `vars.GODOT_4_8_URL` 未配置 skipped（Godot 步骤仍未在 runner 实跑）。
 - 下一关卡不变：阶段④ 10 名外部真人 Go/No-Go（材料就绪、待组织；用户本人试玩确认仅作双击入口可用口头证据，不计入）；S12 候选：4 人满员+听伥压测、真人躲敌/听伥难度调平、同时断线风暴、`wss` 线上部署、Firefox/Safari/移动端、CI 配 `GODOT_4_8_URL` 实跑、guard 低配机标定、潮期听感调平、真人试听音效调平与音量设置。
+
+## 2026-12-20 下午更新（Sprint12：姿态移动 + 装备/战斗/可击杀听伥 + 经济与补给商店，协议 v3）
+
+- 用户实机试玩反馈四点（多档姿态与声响 / 新手装+战利品变卖+商店交易 / 武器可攻击 / 敌人巡逻+视听感知+可击杀）→ **S12（ADR-022/023，协议 v2→v3）**。
+  - **姿态**：Ctrl 潜行（×0.55 移速、脚步 0.10 低于听觉下限 0.15 完全无声、听伥视距 ×0.6）/ Shift 奔跑（×1.5、脚步 0.55 很吵）/ 默认行走（不变）。
+  - **装备与战斗**：`equipment.gd` 5 槽 10 件（新兵装布甲/铁管/钉枪/燃烧瓶/绷带；商店防暴背心/消防斧/霰弹枪/雷管罐/急救包）；护甲吸收受击、近战/远程/投掷/医疗、弹药与次数；听伥 HP120 可被击杀（dead 冻结，尸体 dead=true）。
+  - **经济与商店**：sqlite 钱包/装备/高价值撤离计数；成功撤离同事务入账 + 里程碑免费发装备（1/2/3/4 次高价值→雷管罐/急救包/防暴背心/霰弹枪）；局内 B 商店 1–9/0 购买永久装备，下一局自动装备最高阶；中文昵称旁路输出改 ASCII；已结算后断线保持结算面板。
+  - **证据**：`run_s12_sim_poc.sh` **46/46**；`run_shop_econ_poc.sh` **29/29**；`run_combat_shop_poc.sh` **29/29**；`run_audio_poc.sh` 22/22（18 cue）；menu_boot 41/41、launcher_smoke 12/12、play_bat_pick 16/16、exit_guard 15/15、enemy_raid 33/33（`--starter-gear=0`）；`run_all.sh` **29 步 993s 全绿**；探针补姿态注入后 `run_combat_shop_poc.sh` 29/29（19 检查）；重导出 v3 exe（113,116,272 B）/Web（index.pck 8,571,492 B）→ `run_export_runtime_smoke.sh` 18/18、`run_launcher_live.sh` 45/45、`run_graybox_client_smoke.sh` PASS（mean=0.0649）；窗口截图目检（简报/对局/帮助/商店/结算+成功结算夹具）。
+- 下一关卡不变：阶段④ 10 名外部真人 Go/No-Go（材料就绪、待组织）；S13 候选：真人试玩调平姿态/潜行/战斗/经济、多听伥与 4 人满员战斗压测、手动配装与装备风险规则、商店异步化/Web 商店实测、鼠标左右键复验、`wss` 线上部署、Firefox/Safari/移动端、CI 配 `GODOT_4_8_URL` 实跑、guard 低配机标定、潮期/音效调平与音量设置。

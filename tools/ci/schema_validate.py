@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 
 # ---- 从 docs/protocol.md 抄录的协议契约镜像（改动必须同步 protocol.gd + 版本号）----
-CANONICAL_PROTOCOL_VERSION = 2
+CANONICAL_PROTOCOL_VERSION = 3
 
 CANONICAL: dict[str, tuple[str, ...]] = {
     "FIELD_INPUT": ("t", "seq", "tick", "moveX", "moveY", "aimX", "aimY", "flags"),
@@ -28,19 +28,26 @@ CANONICAL: dict[str, tuple[str, ...]] = {
     ),
     "FIELD_STATE": (
         "t", "tick", "serverNow", "phase", "players", "enemies", "items",
-        "lights", "mission",
+        "lights", "mission", "self",
     ),
     "FIELD_STUB": ("id", "x", "y", "silhouetteId", "facingBand", "identityMark", "band"),
-    "FIELD_PLAYER": ("id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying"),
-    "FIELD_ENEMY": ("id", "x", "y", "alertBand"),
+    "FIELD_PLAYER": (
+        "id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying", "stance", "armorBand",
+    ),
+    "FIELD_ENEMY": ("id", "x", "y", "alertBand", "dead"),
     "FIELD_ITEM": ("id", "x", "y", "surface"),
     "FIELD_LIGHT": ("id", "x", "y", "angle", "coneDeg", "range", "on", "intensity", "kind"),
     "FIELD_MISSION": ("id", "progress", "extractionOpen", "countdown"),
     "FIELD_L2_OBSERVABLE": (
         "x", "y", "surface", "cue", "healthBand", "flashlightOn", "alertBand", "carrying",
+        "stance", "armorBand", "dead",
     ),
     "FIELD_NOISE": ("t", "id", "tick", "directionBand", "intensity", "kind", "distortion"),
-    "FIELD_INTENT": ("t", "id", "kind", "seq", "itemId", "zoneId", "gesture"),
+    "FIELD_INTENT": ("t", "id", "kind", "seq", "itemId", "zoneId", "gesture", "weapon"),
+    "FIELD_SELF": (
+        "ammo", "ammoMax", "throws", "throwsMax", "meds", "medsMax", "armor", "armorMax",
+        "melee", "ranged", "throwable", "medkit", "meleeCd", "rangedCd", "throwCd", "healCd",
+    ),
     "FIELD_ACK": ("t", "id", "ok", "reason", "tick", "extractionId"),
     "FIELD_SETTLEMENT": (
         "extractionId", "sessionId", "missionId", "recovered", "penalties",
@@ -48,7 +55,10 @@ CANONICAL: dict[str, tuple[str, ...]] = {
     ),
     "FIELD_SETTLEMENT_RECOVERED": ("itemId", "value"),
     "FIELD_SETTLEMENT_PENALTY": ("reason", "value"),
-    "INTENT_KINDS": ("recover", "extract", "transfer", "toggleLight", "gesture", "drop", "speak"),
+    "INTENT_KINDS": (
+        "recover", "extract", "transfer", "toggleLight", "gesture", "drop", "speak",
+        "attack", "heal", "buy",
+    ),
     "NOISE_KINDS": ("step", "replay", "burst", "resonance", "trip", "tide", "impact", "rescue", "voice"),
     "LIGHT_KINDS": ("flashlight", "fluorescent", "emergency"),
 }

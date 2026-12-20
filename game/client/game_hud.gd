@@ -10,7 +10,9 @@
 #   S9-1（ADR-017）：开局简报（phase=="prepare" 时居中卡片：任务目标/撤离规则/键位速览）与
 #     帮助浮层（model.help=true 时盖在最上层：完整键位、倒地/失败规则；H/F1 开关由客户端维护）。
 #   S11（ADR-020）：模型 model.muted → 底部操作提示追加「M 静音 / 已静音 M」；帮助浮层键位表补「静音 M 开/关提示音」。
-# 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）。
+#   S12（ADR-022）：自面板显示姿态/护甲/医疗/远程弹药/投掷次数；B 开关补给商店浮层（1–9 购买，钱包/已拥有/价格）；
+#     开局简报与帮助补姿态/攻击/治疗/商店键位；结算面板显示货币入账（wallet/currencyEarned）与里程碑新装备。
+# 依赖：Godot Control + 内嵌字体 NotoSansSC-Regular.otf（OFL 许可，game/client/assets/fonts/）+ equipment.gd（目录）。
 #   内嵌原因：Web 导出/浏览器环境拿不到系统中文字体，SystemFont 会整片显示为方框（S3 实测）。不引用 server/。
 # 用法：var h = HudScript.new(); layer.add_child(h); h.set_model({...})
 extends Control
@@ -26,6 +28,11 @@ const UNLOCK_NAMES: Dictionary = {
 const TARGET_NAMES: Dictionary = {
 	"echo_canister": "回声罐", "hush_doll": "噤声偶", "mirror_moss": "镜苔", "negative_mass_stone": "浮石",
 }
+const Equipment = preload("res://game/shared/equipment.gd")
+const SLOT_NAMES: Dictionary = {
+	"armor": "护甲", "melee": "近战", "ranged": "远程", "throwable": "投掷", "medkit": "医疗",
+}
+const STANCE_NAMES: Array = ["行走", "潜行", "奔跑"]
 const COL_PANEL: Color = Color(0.03, 0.06, 0.06, 0.80)
 const COL_BORDER: Color = Color(0.55, 0.72, 0.70, 0.50)
 const COL_TEXT: Color = Color(0.86, 0.94, 0.92, 0.96)
@@ -79,6 +86,8 @@ func _draw() -> void:
 		_draw_briefing(vs)
 	if bool(_model.get("help", false)):
 		_draw_help(vs)
+	if bool((_model.get("shop", {}) as Dictionary).get("open", false)):
+		_draw_shop(vs)
 	if bool(_model.get("menu", false)):
 		_draw_menu(vs)
 
@@ -138,51 +147,56 @@ func _draw_briefing(vs: Vector2) -> void:
 	_text(Vector2(x + 24, y + 92), "撤离窗口：行动开始后 5:00 开启，9:00 关闭；开窗后全员进入撤离区自动登载。", COL_DIM, 13)
 	_text(Vector2(x + 24, y + 114), "失败条件：关窗时未撤离，或全员倒地。倒地会掉落携带物，队友在 2m 内持续 3 秒可救起。", COL_DIM, 13)
 	draw_line(Vector2(x + 24, y + 130), Vector2(x + w - 24, y + 130), Color(0.55, 0.72, 0.70, 0.35), 1.0)
-	_text(Vector2(x + 24, y + 154), "移动  WASD / 方向键        瞄准  鼠标（决定手电朝向）", COL_TEXT, 13)
-	_text(Vector2(x + 24, y + 176), "手电  F 开/关             回收  E（最近可见异常）", COL_TEXT, 13)
-	_text(Vector2(x + 24, y + 198), "放下  Q（最后一件）        喊话  T        手势  1–6", COL_TEXT, 13)
-	_text(Vector2(x + 24, y + 220), "帮助  H / F1              退出确认  Esc（Enter 确认退出·不结算）", COL_TEXT, 13)
-	draw_line(Vector2(x + 24, y + 236), Vector2(x + w - 24, y + 236), Color(0.55, 0.72, 0.70, 0.35), 1.0)
-	_text(Vector2(x + 24, y + 262), "听伥没有眼睛：它追的是你弄出的声音和光。异常各有规则，线索藏在画面与声响里。", COL_DIM, 12)
+	_text(Vector2(x + 24, y + 154), "移动 WASD/方向键 · 潜行 按住 Ctrl（慢而静）· 奔跑 按住 Shift（快而吵）· 瞄准 鼠标", COL_TEXT, 13)
+	_text(Vector2(x + 24, y + 176), "手电 F · 回收 E · 放下 Q · 喊话 T · 手势 1–6 · 医疗 R · 静音 M", COL_TEXT, 13)
+	_text(Vector2(x + 24, y + 198), "攻击 左键/J 近战 · 右键/K 远程 · G 投掷 · 商店 B（1–9/0 购买）· 帮助 H/F1 · 退出 Esc", COL_TEXT, 13)
+	draw_line(Vector2(x + 24, y + 212), Vector2(x + w - 24, y + 212), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 238), "初始装备：护甲 · 近战 · 远程 · 投掷 · 医疗（新兵装）；带出异常换货币，按 B 在补给商店升级。", COL_DIM, 12)
+	_text(Vector2(x + 24, y + 262), "听伥靠光与声发现你：潜行脚步它听不见，奔跑很吵；枪声/爆炸会把它引来。它也可以被打死。", COL_DIM, 12)
 	_text(Vector2(x + 24, y + 286), "按 H 查看完整帮助 · 10 秒后开始行动", COL_GOOD, 13)
 
 
 func _draw_help(vs: Vector2) -> void:
-	# S9-1（ADR-017）：帮助浮层（H / F1 开关；Esc 先关帮助）——只讲操作与公开规则，不透露异常解法。
+	# S9-1/ADR-017 + S12/ADR-022：帮助浮层（H / F1 开关；Esc 先关帮助）——只讲操作与公开规则，不透露异常解法。
 	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.01, 0.02, 0.02, 0.82), true)
-	var w: float = 680.0
-	var h: float = 452.0
+	var w: float = 700.0
+	var h: float = 488.0
 	var x: float = (vs.x - w) * 0.5
 	var y: float = (vs.y - h) * 0.5
 	_panel(Rect2(x, y, w, h))
 	var mission: Dictionary = _model.get("mission", {})
 	var mid: String = str(mission.get("id", ""))
-	_text(Vector2(x + 24, y + 34), "操作帮助（按 H / F1 或 Esc 关闭 · 查看时不暂停）", COL_GOOD, 19)
-	draw_line(Vector2(x + 24, y + 48), Vector2(x + w - 24, y + 48), Color(0.55, 0.72, 0.70, 0.35), 1.0)
-	_text(Vector2(x + 24, y + 74), "任务：带出 ≥2 件异常，其中至少 1 件为【%s】；任务完成每人 +20。" % _target_name(mid), COL_TEXT, 14)
-	_text(Vector2(x + 24, y + 98), "撤离：撤离窗 5:00 开启、9:00 关闭；开窗后全员进入撤离区（出口房中央）自动登载。", COL_DIM, 13)
-	draw_line(Vector2(x + 24, y + 114), Vector2(x + w - 24, y + 114), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 30), "操作帮助（按 H / F1 或 Esc 关闭 · 查看时不暂停）", COL_GOOD, 18)
+	draw_line(Vector2(x + 24, y + 44), Vector2(x + w - 24, y + 44), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	_text(Vector2(x + 24, y + 68), "任务：带出 ≥2 件异常，其中至少 1 件为【%s】；任务完成每人 +20 货币。" % _target_name(mid), COL_TEXT, 13)
+	_text(Vector2(x + 24, y + 90), "撤离：撤离窗 5:00 开启、9:00 关闭；开窗后全员进入撤离区（出口房中央）自动登载并结算。", COL_DIM, 12)
+	draw_line(Vector2(x + 24, y + 102), Vector2(x + w - 24, y + 102), Color(0.55, 0.72, 0.70, 0.35), 1.0)
 	var rows: Array = [
-		["移动", "WASD / 方向键", "瞄准", "鼠标（决定手电朝向）"],
-		["手电", "F 开/关（耗电；4 档射程）", "回收", "E（最近可见的异常）"],
-		["放下", "Q 放下最后一件携带物", "喊话", "T 喊话（会暴露位置）"],
-		["手势", "1 停 · 2 跟我走 · 3 危险", "手势", "4 我没事 · 5 需救援 · 6 照这边"],
-		["帮助", "H / F1", "退出", "Esc（确认浮层 Enter 退出）"],
-		["静音", "M 开/关提示音", "", ""],
+		["移动", "WASD / 方向键", "瞄准", "鼠标（手电/攻击方向）"],
+		["潜行", "按住 Ctrl 慢而静", "奔跑", "按住 Shift 快而吵"],
+		["手电", "F 开/关（耗电）", "回收", "E 最近可见异常"],
+		["近战", "左键 / J", "远程", "右键 / K（耗弹）"],
+		["投掷", "G 范围伤害", "医疗", "R 回 1 档血"],
+		["放下", "Q 最后一件", "喊话", "T 会暴露位置"],
+		["手势", "1 停 · 2 跟 · 3 危险", "手势", "4 好 · 5 救 · 6 看"],
+		["商店", "B 开关（1–9/0 购买）", "静音", "M 开关提示音"],
+		["帮助", "H / F1", "退出", "Esc 确认（Enter 退出）"],
 	]
-	var ry: float = y + 142.0
+	var ry: float = y + 122.0
 	for r_v in rows:
 		var r: Array = r_v
-		_text(Vector2(x + 24, ry), str(r[0]), COL_GOOD, 14)
-		_text(Vector2(x + 84, ry), str(r[1]), COL_TEXT, 13)
-		_text(Vector2(x + 344, ry), str(r[2]), COL_GOOD, 14)
-		_text(Vector2(x + 410, ry), str(r[3]), COL_TEXT, 13)
-		ry += 26.0
+		_text(Vector2(x + 24, ry), str(r[0]), COL_GOOD, 13)
+		_text(Vector2(x + 92, ry), str(r[1]), COL_TEXT, 12)
+		_text(Vector2(x + 360, ry), str(r[2]), COL_GOOD, 13)
+		_text(Vector2(x + 428, ry), str(r[3]), COL_TEXT, 12)
+		ry += 23.0
 	draw_line(Vector2(x + 24, ry + 2), Vector2(x + w - 24, ry + 2), Color(0.55, 0.72, 0.70, 0.35), 1.0)
-	_text(Vector2(x + 24, ry + 28), "倒地与救援：受击会降血档，归零则倒地并掉落全部携带物；队友在 2m 内持续 3 秒可救起。", COL_WARN, 13)
-	_text(Vector2(x + 24, ry + 52), "失败：关窗时未撤离，或全员倒地（仅损失本局收益，不扣已解锁内容）。", COL_WARN, 13)
-	_text(Vector2(x + 24, ry + 80), "提示：听到的声响只显示方位（可能失真），不显示来源身份；它也一样在听。", COL_DIM, 12)
-	_text(Vector2(x + 24, ry + 104), "左上：相位 / 任务 / 进度 / 撤离窗倒计时　左下：自身电量与携带　右上：队友　右下：声响字幕", COL_DIM, 12)
+	_text(Vector2(x + 24, ry + 24), "护甲先吸收受击（新兵布甲 2 次 / 防暴背心 4 次）；就地回血 R 只在未倒地且未满血时可用。", COL_WARN, 12)
+	_text(Vector2(x + 24, ry + 44), "倒地会掉落全部携带物，队友 2m 内持续 3 秒可救起；倒地/满血时不能攻击或治疗。", COL_WARN, 12)
+	_text(Vector2(x + 24, ry + 66), "失败：关窗未撤离或全员倒地（不扣已解锁装备）；带出异常价值 ≥15 计入高价值撤离。", COL_DIM, 12)
+	_text(Vector2(x + 24, ry + 86), "商店（B）：货币来自带出异常与任务奖励；购买永久生效，下一局自动装备该槽位最高阶。", COL_DIM, 12)
+	_text(Vector2(x + 24, ry + 106), "声响只显示方位（可能失真），不显示身份；听伥靠视觉（你的手电/亮房）与听觉（脚步/枪声/爆炸）发现你。", COL_DIM, 12)
+	_text(Vector2(x + 24, ry + 126), "左上：相位/任务 · 左下：姿态/电量/装备/护甲/携带 · 右上：队友 · 右下：声响字幕", COL_DIM, 11)
 
 
 func _draw_mission(vs: Vector2) -> void:
@@ -207,12 +221,14 @@ func _draw_mission(vs: Vector2) -> void:
 
 
 func _draw_self(vs: Vector2):
-	var w: float = 328.0
-	var h: float = 112.0
+	# S12（ADR-022）：自面板加高到 144：姿态（行走/潜行/奔跑）+ 护甲/生命/医疗 + 远程弹药/投掷/近战 + 携带
+	var w: float = 344.0
+	var h: float = 144.0
 	var x: float = 12.0
 	var y: float = vs.y - h - 12.0
 	_panel(Rect2(x, y, w, h))
 	var me: Dictionary = _model.get("self", {})
+	var equip: Dictionary = me.get("equip", {})
 	var battery: float = float(me.get("battery", 0.0))
 	var bmax: float = maxf(1.0, float(me.get("batteryInit", 100.0)))
 	var band: int = int(me.get("batteryBand", 0))
@@ -220,22 +236,39 @@ func _draw_self(vs: Vector2):
 	var band_name: String = ["空", "低", "中", "高"][clampi(band, 0, 3)]
 	var bar_w: float = 120.0
 	var ratio: float = clampf(battery / bmax, 0.0, 1.0)
-	_text(Vector2(x + 10, y + 20), "自身  %s" % str(me.get("sessionId", "")), COL_GOOD if me.get("inZone", false) else COL_TEXT)
+	var stance: int = clampi(int(me.get("stance", 0)), 0, 2)
+	var zone_txt: String = " · 【在撤离区内】" if bool(me.get("inZone", false)) else ""
+	_text(Vector2(x + 10, y + 20), "自身 %s · 姿态 %s%s" % [str(me.get("sessionId", "")), str(STANCE_NAMES[stance]), zone_txt],
+		COL_GOOD if bool(me.get("inZone", false)) else COL_TEXT, 13)
 	_text(Vector2(x + 10, y + 40), "手电：%s  电量 %.0f/%.0f（%s档）" % ["开" if torch else "关", battery, bmax, band_name],
 		COL_TEXT if battery > 20.0 else COL_WARN, 13)
 	draw_rect(Rect2(x + 10, y + 46, bar_w, 6), Color(0.2, 0.26, 0.26, 0.9), true)
 	draw_rect(Rect2(x + 10, y + 46, bar_w * ratio, 6), COL_GOOD if band >= 2 else COL_WARN, true)
+	var armor: int = int(equip.get("armor", 0))
+	var armor_max: int = int(equip.get("armorMax", 0))
+	var meds: int = int(equip.get("meds", 0))
+	var meds_max: int = int(equip.get("medsMax", 0))
+	var hb: int = int(me.get("healthBand", 2))
+	_text(Vector2(x + 10, y + 68), "护甲 %d/%d · 生命 %d/%d · 医疗 %d/%d" % [armor, armor_max, hb, 2, meds, meds_max],
+		COL_WARN if hb < 2 else COL_TEXT, 12)
+	var ammo: int = int(equip.get("ammo", 0))
+	var ammo_max: int = int(equip.get("ammoMax", 0))
+	var throws: int = int(equip.get("throws", 0))
+	var throws_max: int = int(equip.get("throwsMax", 0))
+	var melee_name: String = Equipment.gear_name(str(equip.get("melee", "")))
+	if str(equip.get("melee", "")) == "":
+		melee_name = "无"
+	_text(Vector2(x + 10, y + 88), "远程 %d/%d · 投掷 %d/%d · 近战 %s" % [ammo, ammo_max, throws, throws_max, melee_name],
+		COL_DIM, 12)
 	var carry: Array = me.get("carrying", [])
 	var slots: int = carry.size()
 	var weight: float = float(me.get("weight", 0.0))
-	_text(Vector2(x + 10, y + 72), "携带：%d / 3 槽  %.1f / 10.0 kg" % [slots, weight], COL_TEXT, 13)
+	_text(Vector2(x + 10, y + 108), "携带 %d / %d 槽 · %.1f / 10.0 kg" % [slots, 3, weight], COL_TEXT, 12)
 	var names: Array = []
 	for iid in carry:
 		names.append(str(iid).replace("item_", ""))
 	var carry_line: String = ("、".join(PackedStringArray(names)) if names.size() > 0 else "（空手）")
-	_text(Vector2(x + 10, y + 90), "· " + carry_line, COL_DIM, 12)
-	if bool(me.get("inZone", false)):
-		_text(Vector2(x + 10, y + 106), "【在撤离区内】", COL_GOOD, 13)
+	_text(Vector2(x + 10, y + 128), "· " + carry_line, COL_DIM, 12)
 
 
 func _draw_teammates(vs: Vector2) -> void:
@@ -297,13 +330,15 @@ func _draw_captions(vs: Vector2) -> void:
 
 
 func _draw_hint(vs: Vector2) -> void:
-	var hint: String = "WASD 移动 · 鼠标瞄准 · E 拾取 · Q 丢弃 · F 手电 · 1–6 手势 · T 喊话 · H 帮助 · 撤离区+开窗自动登载 · Esc 退出确认"
-	# S11（ADR-020）：操作提示末尾追加静音状态（model.muted 由客户端 game_audio 提供）
+	# S11（ADR-020）+ S12（ADR-022）：两行操作提示（自面板加高后上移到 y-234/y-218）
+	var hint1: String = "WASD 移动 · Ctrl 潜行 · Shift 奔跑 · 左键/J 近战 · 右键/K 射击 · G 投掷 · R 医疗 · E 回收"
+	var hint2: String = "Q 放下 · F 手电 · T 喊话 · 1–6 手势 · B 商店 · H 帮助 · Esc 退出确认"
 	if bool(_model.get("muted", false)):
-		hint += " · 已静音 M"
+		hint2 += " · 已静音 M"
 	else:
-		hint += " · M 静音"
-	_text(Vector2(14.0, vs.y - 184.0), hint, Color(0.62, 0.72, 0.70, 0.75), 12)
+		hint2 += " · M 静音"
+	_text(Vector2(14.0, vs.y - 234.0), hint1, Color(0.62, 0.72, 0.70, 0.75), 12)
+	_text(Vector2(14.0, vs.y - 218.0), hint2, Color(0.62, 0.72, 0.70, 0.75), 12)
 
 
 func _phase_name(phase: String) -> String:
@@ -322,7 +357,7 @@ func _draw_guidance(vs: Vector2) -> void:
 	var w: float = 420.0
 	var h: float = 46.0
 	var x: float = 12.0
-	var y: float = vs.y - 124.0 - 8.0 - h
+	var y: float = vs.y - 156.0 - 8.0 - h
 	var line1: String = ""
 	var line2: String = ""
 	var col1: Color = COL_TEXT
@@ -350,6 +385,54 @@ func _draw_guidance(vs: Vector2) -> void:
 	_panel(Rect2(x, y, w, h))
 	_text(Vector2(x + 10, y + 19), line1, col1, 12)
 	_text(Vector2(x + 10, y + 37), line2, col2, 11)
+
+
+func _draw_shop(vs: Vector2) -> void:
+	# S12（ADR-022）：补给商店浮层（B 开关）——钱包/高价值撤离次数/已拥有装备 + 目录（数字键 1–9 购买）
+	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.01, 0.02, 0.02, 0.80), true)
+	var w: float = 700.0
+	var h: float = 466.0
+	var x: float = (vs.x - w) * 0.5
+	var y: float = (vs.y - h) * 0.5
+	_panel(Rect2(x, y, w, h))
+	var prof: Dictionary = _model.get("profile", {})
+	var shop: Dictionary = _model.get("shop", {})
+	var currency: int = int(prof.get("currency", 0))
+	var hv: int = int(prof.get("highValueExtractions", 0))
+	var owned: Array = prof.get("gear", [])
+	_text(Vector2(x + 24, y + 32), "补给商店 · 钱包 %d 货币 · 高价值撤离 %d 次" % [currency, hv], COL_GOOD, 19)
+	_text(Vector2(x + 24, y + 54), "按数字键 1–9 / 0（第 10 项）购买 · 永久拥有 · 下一局自动装备该槽位最高阶 · B / Esc 关闭", COL_DIM, 12)
+	draw_line(Vector2(x + 24, y + 64), Vector2(x + w - 24, y + 64), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	var order: Array = Equipment.ORDER
+	var ry: float = y + 90.0
+	for i in order.size():
+		var gid: String = str(order[i])
+		var def: Dictionary = Equipment.CATALOG.get(gid, {})
+		var is_owned: bool = owned.has(gid)
+		var slot: String = str(def.get("slot", ""))
+		var price: int = int(def.get("price", 0))
+		var name: String = str(def.get("name", gid))
+		var desc: String = str(def.get("desc", ""))
+		var key_no: int = (i + 1) if i < 9 else 0
+		var line: String = "%d. %s〔%s〕 %s" % [key_no, name, str(SLOT_NAMES.get(slot, slot)), desc]
+		var col: Color = COL_TEXT if is_owned else (COL_DIM if (price > 0 and currency < price) else COL_TEXT)
+		_text(Vector2(x + 24, ry), line, col, 12)
+		var st_txt: String = "已拥有"
+		var st_col: Color = COL_GOOD
+		if not is_owned:
+			if price <= 0:
+				st_txt = "新手装"
+				st_col = COL_DIM
+			else:
+				st_txt = "%d 货币" % price
+				st_col = COL_WARN if currency < price else COL_GOOD
+		_text(Vector2(x + w - 118, ry), st_txt, st_col, 12)
+		ry += 28.0
+	draw_line(Vector2(x + 24, ry - 8), Vector2(x + w - 24, ry - 8), Color(0.55, 0.72, 0.70, 0.35), 1.0)
+	var msg: String = str(shop.get("msg", ""))
+	if msg != "":
+		_text(Vector2(x + 24, ry + 14), msg, COL_GOOD, 13)
+	_text(Vector2(x + 24, ry + 36), "货币来源：带出异常自动变卖 + 任务完成奖励；累计高价值撤离（单局带出价值 ≥15）还会免费解锁装备。", COL_DIM, 11)
 
 
 func _draw_menu(vs: Vector2) -> void:
@@ -380,7 +463,7 @@ func _draw_menu(vs: Vector2) -> void:
 func _draw_settled(vs: Vector2, settled: Dictionary) -> void:
 	draw_rect(Rect2(Vector2.ZERO, vs), Color(0.01, 0.02, 0.02, 0.86), true)
 	var w: float = 560.0
-	var h: float = 330.0
+	var h: float = 356.0 if settled.has("wallet") else 330.0
 	var x: float = (vs.x - w) * 0.5
 	var y: float = (vs.y - h) * 0.5
 	_panel(Rect2(x, y, w, h))
@@ -422,6 +505,17 @@ func _draw_settled(vs: Vector2, settled: Dictionary) -> void:
 		_text(Vector2(x + 24, uy), "解锁：" + "、".join(PackedStringArray(utxt)), Color(0.98, 0.84, 0.45, 0.98), 14)
 	else:
 		_text(Vector2(x + 24, uy), "解锁：无（单局带出 ≥2 件异常才解锁电池组）", COL_DIM, 12)
+	# S12（ADR-022）：成功撤离入账（钱包余额 / 本次收益 / 高价值里程碑新装备）
+	if settled.has("wallet"):
+		uy += 24.0
+		_text(Vector2(x + 24, uy), "货币：+%d（余额 %d）" % [int(settled.get("currencyEarned", 0)), int(settled.get("wallet", 0))], COL_GOOD, 14)
+		uy += 22.0
+		var new_gear: Array = settled.get("newGear", [])
+		if new_gear.size() > 0:
+			var gnames: Array = []
+			for g_v in new_gear:
+				gnames.append(Equipment.gear_name(str(g_v)))
+			_text(Vector2(x + 24, uy), "里程碑奖励：" + "、".join(PackedStringArray(gnames)), Color(0.98, 0.84, 0.45, 0.98), 13)
 	# S5-1（ADR-011）：落账失败/超时降级时服务端会在摘要附 settleError；正常结算无此键不显示。
 	var settle_err: String = str(settled.get("settleError", ""))
 	if settle_err != "":

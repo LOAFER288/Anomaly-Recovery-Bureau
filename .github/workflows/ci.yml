@@ -136,7 +136,19 @@ jobs:
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_launcher_smoke.sh
-      - name: 回归：程序化占位音效层（S11，零外部资产 PCM 合成单测 + 真实客户端事件接入，22 条断言）
+      - name: 回归：姿态/装备/战斗模拟（S12，潜行/奔跑移速噪声 + 护甲/近战/远程/投掷/医疗 + 可击杀听伥，46 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_s12_sim_poc.sh
+      - name: 回归：经济/补给商店持久化（S12，新兵装入库 + 撤离入账 + 高价值里程碑 + 购买扣款，29 条断言）
+        run: |
+          set -e
+          bash tests/integration/run_shop_econ_poc.sh
+      - name: 回归：战斗/商店端到端（S12，真服务端 + headless 客户端：买斧/近战/远程击杀听伥/治疗被拒，27 条断言）
+        run: |
+          set -e
+          GODOT_BIN="$GODOT_BIN" bash tests/integration/run_combat_shop_poc.sh
+      - name: 回归：程序化占位音效层（S11，零外部资产 PCM 合成单测 + 真实客户端事件接入，18 cue 22 条断言）
         run: |
           set -e
           GODOT_BIN="$GODOT_BIN" bash tests/integration/run_audio_poc.sh

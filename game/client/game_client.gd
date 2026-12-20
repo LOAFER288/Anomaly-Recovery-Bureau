@@ -23,6 +23,10 @@
 #   recover/threat/settle_ok|settle_fail/ACK(drop|speak)、撤离窗开/关与 30s 警示、自身倒地/恢复（读 state healthBand）；
 #   M 任意阶段开/关静音（--mute=1 初值静音）；HUD model.muted 显示。
 # CLI 追加：--mute=1（初始静音；START 行末尾追加 mute=<bool>）。
+# S12（ADR-022）：Ctrl 潜行（蹲伏）/ Shift 奔跑；左键或 J 近战、右键或 K 远程、G 投掷、R 医疗；B 补给商店
+#   （数字键 1–9 与 0=第 10 项购买，Esc/B 关闭）；欢迎包含 profile（货币/已拥有装备），MSG_PROFILE 刷新，MSG_COMBAT 播报/音效；
+#   结算摘要含 wallet/currencyEarned/newGear（成功撤离入账）。
+# CLI 追加：--aim-dir=x,y（QA/自动化：锁定瞄准方向，忽略鼠标位置；默认 0,0 不启用）。
 extends Node2D
 
 const Protocol = preload("res://game/shared/protocol.gd")
@@ -31,6 +35,7 @@ const Interp = preload("res://game/client/remote_interpolator.gd")
 const Pred = preload("res://game/client/prediction.gd")
 const HudScript = preload("res://game/client/game_hud.gd")
 const GameAudio = preload("res://game/client/game_audio.gd")
+const Equipment = preload("res://game/shared/equipment.gd")
 const LightingScene = preload("res://game/client/view/lighting_layer.tscn")
 
 const DIR_NAMES: Array = ["右", "右下", "下", "左下", "左", "左上", "上", "右上"]
@@ -58,6 +63,13 @@ var _prev_extraction_open: bool = false
 var _warned_this_window: bool = false
 var _prev_health_band: int = -1
 var _intent_kinds: Dictionary = {}
+var _intent_meta: Dictionary = {}
+# S12（ADR-022）
+var my_stance: int = 0
+var profile: Dictionary = {}
+var shop_open: bool = false
+var shop_msg: String = ""
+var aim_lock: Vector2 = Vector2.ZERO
 
 # ---- 网络/会话 ----
 var peer: MultiplayerPeer
@@ -162,6 +174,12 @@ func _ready() -> void:
 			transport_mode = text.substr(12)
 		elif text.begins_with("--mute="):
 			mute_init = text.substr(7) == "1"
+		elif text.begins_with("--aim-dir="):
+			var ap: PackedStringArray = text.substr(10).split(",", true)
+			if ap.size() == 2 and ap[0].is_valid_float() and ap[1].is_valid_float():
+				var av := Vector2(float(ap[0]), float(ap[1]))
+				if av.length() > 0.001:
+					aim_lock = av.normalized()
 	# 节点：灰盒绘制（layer 0）→ 光照层（layer 10）→ HUD（layer 20）→ 相机
 	graybox = ArbGrayboxDraw.new()
 	add_child(graybox)
@@ -231,7 +249,13 @@ func _on_connected() -> void:
 
 func _on_disconnected() -> void:
 	connected = false
-	if not _quitting and settled_payload.is_empty():
+	if _quitting:
+		return
+	if not settled_payload.is_empty():
+		# S12 修复：已收到结算后服务端宽限保持结束/关服——保持结算面板，不回到重连超时分支（否则 15s 后跳回菜单）。
+		print("[CLIENT] SERVER_DISCONNECTED tick=", server_tick, " phase=", phase, " settled=1 keep_panel")
+		return
+	if session_id != "":
 		print("[CLIENT] SERVER_DISCONNECTED tick=", server_tick, " phase=", phase)
 		if from_menu:
 			_return_to_menu("与服务器的连接已断开（%s:%d）——服务器可能已结束本局或重启。" % [host, port], "disconnected")
@@ -251,6 +275,7 @@ func _send_intent(kind: String, extra: Dictionary) -> int:
 	_send_json(msg)
 	# S11-2：记录 intent id → kind 供 ACK ok 时触发音效（drop/speak）；只留最近 32 条
 	_intent_kinds[intent_id] = kind
+	_intent_meta[intent_id] = extra.duplicate(true)
 	while _intent_kinds.size() > 32:
 		_intent_kinds.erase(_intent_kinds.keys()[0])
 	print("[CLIENT] INTENT id=", intent_id, " kind=", kind, " extra=", str(extra), " tick=", server_tick)
@@ -323,8 +348,11 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 		rejoin_token = str(data.get("rejoinToken", ""))
 		pred = Pred.new(session_id, spawn.x, spawn.y, 1)
 		_pred_accum = 0.0
+		var prof_v: Variant = data.get("profile", null)
+		profile = prof_v.duplicate(true) if prof_v is Dictionary else {}
 		print("[CLIENT] WELCOME session=", session_id, " mark=", int(data.get("identityMark", 0)),
-			" seed=", room_seed_v, " spawn=(%.1f,%.1f)" % [spawn.x, spawn.y], " batteryInit=", battery_init)
+			" seed=", room_seed_v, " spawn=(%.1f,%.1f)" % [spawn.x, spawn.y], " batteryInit=", battery_init,
+			" currency=", int(profile.get("currency", 0)), " gear=", profile.get("gear", []))
 	elif t == Protocol.MSG_ROOM_STATIC:
 		room_static = data
 		static_ready = true
@@ -347,18 +375,26 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 		var ack_ok: bool = bool(data.get("ok", false))
 		var ack_kind: String = str(_intent_kinds.get(ack_id, ""))
 		_intent_kinds.erase(ack_id)
+		_intent_meta.erase(ack_id)
 		print("[CLIENT] ACK id=", ack_id, " ok=", ack_ok,
 			" reason=", str(data.get("reason", "")), " extractionId=", str(data.get("extractionId", "")))
-		# S11-2：drop/speak 意图被服务端接受（ACK ok）时的确认音
+		# S11-2：drop/speak 意图被服务端接受（ACK ok）时的确认音；S12：heal/buy
+		if ack_kind == "buy":
+			shop_msg = "购买成功" if ack_ok else ("购买失败：" + str(data.get("reason", "")))
 		if ack_ok:
 			if ack_kind == "drop":
 				game_audio.play("drop")
 			elif ack_kind == "speak":
 				game_audio.play("speak")
+			elif ack_kind == "heal":
+				game_audio.play("heal")
+			elif ack_kind == "buy":
+				game_audio.play("buy")
 	elif t == Protocol.MSG_SETTLED:
 		settled_payload = data.get("payload", {})
 		print("[CLIENT] SETTLED total=", int(settled_payload.get("total", 0)),
-			" recovered=", settled_payload.get("recovered", []), " unlocks=", settled_payload.get("unlocks", []))
+			" recovered=", settled_payload.get("recovered", []), " unlocks=", settled_payload.get("unlocks", []),
+			" wallet=", int(settled_payload.get("wallet", -1)), " newGear=", settled_payload.get("newGear", []))
 		# S11-2：有带出收益（total>0 或 recovered 非空）→ settle_ok，否则 settle_fail
 		var settled_positive: bool = int(settled_payload.get("total", 0)) > 0 \
 			or not (settled_payload.get("recovered", []) as Array).is_empty()
@@ -369,6 +405,22 @@ func _on_packet(_peer_id: int, bytes: PackedByteArray) -> void:
 			game_audio.play("recover")
 	elif t == Protocol.MSG_EXTRACTED:
 		print("[CLIENT] EVENT extracted by=", str(data.get("by", "")), " extractionId=", str(data.get("extractionId", "")))
+	elif t == Protocol.MSG_PROFILE:
+		profile = data.duplicate(true)
+		profile.erase("t")
+		print("[CLIENT] PROFILE currency=", int(profile.get("currency", 0)), " gear=", profile.get("gear", []),
+			" hv=", int(profile.get("highValueExtractions", 0)))
+	elif t == Protocol.MSG_COMBAT:
+		var cby: String = str(data.get("by", ""))
+		var cw: String = str(data.get("weapon", ""))
+		print("[CLIENT] COMBAT by=", cby, " weapon=", cw, " enemyId=", str(data.get("enemyId", "")),
+			" killed=", bool(data.get("killed", false)), " tick=", int(data.get("tick", -1)))
+		if cw == "melee":
+			game_audio.play("swing")
+		elif cw == "ranged":
+			game_audio.play("shot")
+		elif cw == "throwable":
+			game_audio.play("boom")
 	elif t == "notice":
 		print("[CLIENT] NOTICE ", str(data.get("text", "")), " level=", str(data.get("level", "")))
 	elif t == Protocol.MSG_THREAT_CONFIRMED:
@@ -480,7 +532,9 @@ func _on_state(data: Dictionary) -> void:
 
 func _process(delta: float) -> void:
 	elapsed += delta
-	if not connected:
+	# S12 修复：仅在尚未入局（session_id 为空）时做连接重试/超时；已入局后断线由 _on_disconnected 处理
+	#   （结算后服务端退出不应把结算面板踢回主菜单）。
+	if not connected and session_id == "":
 		if elapsed < connect_wait:
 			retry_clock += delta
 			if retry_clock >= 0.5:
@@ -615,7 +669,11 @@ func _build_hud_model() -> Dictionary:
 		"self": {
 			"sessionId": session_id, "battery": battery, "batteryInit": battery_init, "batteryBand": b,
 			"torchOn": torch_on, "carrying": carrying, "weight": weight, "inZone": _in_extraction(my_pos),
+			"stance": my_stance, "equip": _self_state(),
+			"healthBand": int((last_state.get("players", {}) as Dictionary).get(session_id, {}).get("healthBand", BAL.PLAYER_MAX_HEALTH_BAND)),
 		},
+		"profile": profile.duplicate(true),
+		"shop": {"open": shop_open, "msg": shop_msg},
 		"teammates": tm,
 		"threat": {"age": elapsed - threat_flash_t, "dir": threat_flash_dir} if threat_count > 0 else null,
 		"captions": caps,
@@ -647,8 +705,18 @@ func _physics_process(delta: float) -> void:
 		_pred_accum = 0.0
 	var mv: Vector2 = _read_move()
 	var aim: Vector2 = _read_aim()
+	var stance: int = _read_stance()
+	if stance != my_stance:
+		my_stance = stance
+		print("[CLIENT] STANCE stance=", my_stance, " tick=", server_tick)
 	input_seq += 1
-	var flags: int = BAL.INPUT_FLAG_TORCH if torch_on else 0
+	var flags: int = 0
+	if torch_on:
+		flags |= BAL.INPUT_FLAG_TORCH
+	if my_stance == BAL.STANCE_CROUCH:
+		flags |= BAL.INPUT_FLAG_CROUCH
+	elif my_stance == BAL.STANCE_SPRINT:
+		flags |= BAL.INPUT_FLAG_SPRINT
 	var msg: Dictionary = Protocol.make_input(
 		input_seq, maxi(server_tick, 0), mv.x, mv.y, aim.x, aim.y, flags
 	)
@@ -680,7 +748,26 @@ func _read_move() -> Vector2:
 	return m
 
 
+func _read_stance() -> int:
+	# S12（ADR-022）：按住左 Ctrl 潜行（慢而静），按住 Shift 奔跑（快而吵）；潜行优先，自动行走不切姿态。
+	if auto_walk:
+		return BAL.STANCE_WALK
+	if Input.is_physical_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_CTRL):
+		return BAL.STANCE_CROUCH
+	if Input.is_physical_key_pressed(KEY_SHIFT) or Input.is_key_pressed(KEY_SHIFT):
+		return BAL.STANCE_SPRINT
+	return BAL.STANCE_WALK
+
+
+func _self_state() -> Dictionary:
+	var sv: Variant = last_state.get("self", {})
+	return sv if sv is Dictionary else {}
+
+
 func _read_aim() -> Vector2:
+	if aim_lock != Vector2.ZERO:
+		last_aim = aim_lock
+		return last_aim
 	if auto_walk:
 		return Vector2(cos(elapsed * 1.9), sin(elapsed * 1.9))
 	var vs: Vector2 = get_viewport_rect().size
@@ -710,6 +797,19 @@ func _item_kind(iid: String) -> String:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		var mb: InputEventMouseButton = event
+		if not mb.pressed:
+			return
+		if not settled_payload.is_empty() or session_id == "" or not static_ready:
+			return
+		if menu_open or help_open or shop_open:
+			return
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			_action_attack("melee")
+		elif mb.button_index == MOUSE_BUTTON_RIGHT:
+			_action_attack("ranged")
+		return
 	if not (event is InputEventKey):
 		return
 	var ke: InputEventKey = event
@@ -746,9 +846,28 @@ func _unhandled_input(event: InputEvent) -> void:
 		help_open = false
 		print("[CLIENT] HELP open=false phase=", phase, " via=esc")
 		return
+	# S12（ADR-022）：B 开关补给商店；商店开着时数字键 1–9 购买 / Esc 或 B 关闭，屏蔽其余按键。
+	if key == KEY_B and not menu_open:
+		shop_open = not shop_open
+		if shop_open:
+			help_open = false
+			shop_msg = ""
+		print("[CLIENT] SHOP open=", shop_open, " phase=", phase)
+		return
+	if shop_open:
+		if key == KEY_ESCAPE:
+			shop_open = false
+			print("[CLIENT] SHOP open=false phase=", phase, " via=esc")
+			return
+		if key >= KEY_1 and key <= KEY_9:
+			_action_buy_index(key - KEY_1)
+		elif key == KEY_0:
+			_action_buy_index(9)
+		return
 	if key == KEY_ESCAPE:
 		menu_open = true
 		help_open = false
+		shop_open = false
 		print("[CLIENT] EXIT_MENU open=true phase=", phase, " tick=", server_tick)
 		return
 	if key == KEY_F:
@@ -766,6 +885,36 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif key >= KEY_1 and key <= KEY_6:
 		var gi: int = clampi(key - KEY_1, 0, Protocol.GESTURE_IDS.size() - 1)
 		_send_intent("gesture", {"gesture": str(Protocol.GESTURE_IDS[gi])})
+	elif key == KEY_J:
+		_action_attack("melee")
+	elif key == KEY_K:
+		_action_attack("ranged")
+	elif key == KEY_G:
+		_action_attack("throwable")
+	elif key == KEY_R:
+		_send_intent("heal", {})
+
+
+func _action_attack(weapon: String) -> void:
+	# S12（ADR-022）：左键/J 近战、右键/K 远程、G 投掷；本地先看自状态余量避免空发，最终以服务端校验为准。
+	var sv: Dictionary = _self_state()
+	if weapon == "ranged" and int(sv.get("ammo", 0)) <= 0:
+		print("[CLIENT] ATTACK weapon=ranged empty=ammo")
+		return
+	if weapon == "throwable" and int(sv.get("throws", 0)) <= 0:
+		print("[CLIENT] ATTACK weapon=throwable empty=throws")
+		return
+	_send_intent("attack", {"weapon": weapon})
+
+
+func _action_buy_index(idx: int) -> void:
+	var order: Array = Equipment.ORDER
+	if idx < 0 or idx >= order.size():
+		return
+	var gid: String = str(order[idx])
+	shop_msg = "请求购买：" + Equipment.gear_name(gid)
+	print("[CLIENT] SHOP BUY_INDEX idx=", idx + 1, " gear=", gid)
+	_send_intent("buy", {"itemId": gid})
 
 
 func _action_recover() -> void:

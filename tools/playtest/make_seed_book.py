@@ -320,7 +320,7 @@ def main() -> int:
         "generatedDate": _dt.date.today().isoformat(),
         "generatedBy": "tools/playtest/make_seed_book.py",
         "spec": "docs/gdd/graybox-mvp-spec.md §8.1 / §8.4 #6",
-        "protocolVersion": 2,
+        "protocolVersion": 3,
         "attributes": ATTR_NAMES,
         "attributeNamesCn": ATTR_CN,
         "pool": {"start": maps[0]["seed"], "size": len(maps)},

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Sprint11 程序化占位音效层实测（ADR-020）：零外部音频资产、运行时合成 PCM（AudioStreamWAV）+ 真实事件接入。
-#   A1 单测 tests/integration/audio_poc.gd（headless，无服务端）：13 cue 名称/格式/时长/数据长度/幅度(RMS/峰值)、
+#   A1 单测 tests/integration/audio_poc.gd（headless，无服务端）：18 cue 名称/格式/时长/数据长度/幅度(RMS/峰值)、
 #      环境底噪循环 LOOP_FORWARD/接缝平滑、两次实例化逐字节确定性、播放池 stream 赋值、静音不播放+环境暂停、
 #      toggle_mute 恢复、未知 cue 不崩；打印 SYNTH_MS 与 SUMMARY。
 #   A2 探针 tests/integration/audio_client_probe.gd（真实 game_client.tscn + 真服务端 --window-open=2 --window-close=8）：
@@ -32,7 +32,7 @@ grep -E "AUDIO_POC\] (SYNTH_MS|SUMMARY|FAIL)|AUDIO\] (READY|MUTE|UNKNOWN)" "$LOG
 [ "$RC1" -eq 0 ] && ok "A1 audio_poc exit 0（$((T1 - T0))s）" || bad "A1 audio_poc exit $RC1"
 grep -q "AUDIO_POC\] SYNTH_MS [0-9]" "$LOG_DIR/a1.log" && ok "A1 打印合成耗时 SYNTH_MS" || bad "A1 无 SYNTH_MS"
 grep -q "AUDIO_POC\] SUMMARY pass=[0-9]* fail=0" "$LOG_DIR/a1.log" && ok "A1 SUMMARY fail=0" || bad "A1 SUMMARY 有失败"
-grep -qF "AUDIO] READY cues=13 muted=false ambient=true" "$LOG_DIR/a1.log" && ok "A1 READY cues=13（单测实例）" || bad "A1 无 READY cues=13"
+grep -qF "AUDIO] READY cues=18 muted=false ambient=true" "$LOG_DIR/a1.log" && ok "A1 READY cues=18（单测实例）" || bad "A1 无 READY cues=18"
 grep -qF "AUDIO] MUTE muted=true" "$LOG_DIR/a1.log" && grep -qF "AUDIO] MUTE muted=false" "$LOG_DIR/a1.log" \
   && ok "A1 MUTE muted=true/false" || bad "A1 MUTE 日志缺"
 grep -qF "AUDIO] UNKNOWN name=nope" "$LOG_DIR/a1.log" && ok "A1 UNKNOWN 日志（未知 cue 不崩）" || bad "A1 无 UNKNOWN 日志"
@@ -57,7 +57,7 @@ grep -E "SERVER\] (READY|JOIN |PHASE_SETTLED|SETTLE |SETTLE_ERROR)" "$LOG_DIR/se
 [ "$RC2" -eq 0 ] && ok "A2 探针 exit 0（$((T3 - T2))s）" || bad "A2 探针 exit $RC2"
 grep -q "AUDIO_PROBE\] SEND checks=[0-9]* fails=0" "$LOG_DIR/a2.log" && ok "A2 探针全部检查通过（fails=0）" || bad "A2 探针有失败检查"
 grep -q "CLIENT\] START .*mute=false" "$LOG_DIR/a2.log" && ok "A2 CLIENT START 行追加 mute=false" || bad "A2 CLIENT START 行不符"
-grep -qF "AUDIO] READY cues=13" "$LOG_DIR/a2.log" && ok "A2 READY cues=13（客户端）" || bad "A2 客户端无 READY cues=13"
+grep -qF "AUDIO] READY cues=18" "$LOG_DIR/a2.log" && ok "A2 READY cues=18（客户端）" || bad "A2 客户端无 READY cues=18"
 grep -qF "CLIENT] CONNECTED" "$LOG_DIR/a2.log" && ok "A2 CLIENT CONNECTED" || bad "A2 未 CONNECTED"
 grep -qF "AUDIO] CUE name=torch" "$LOG_DIR/a2.log" && ok "A2 CUE torch（F 手电）" || bad "A2 无 CUE torch"
 grep -qF "AUDIO] MUTE muted=true" "$LOG_DIR/a2.log" && ok "A2 MUTE muted=true（M）" || bad "A2 无 MUTE true"

@@ -199,7 +199,7 @@ def main() -> int:
         for p in players:
             r = rep_by_player[p]
             st = r.get("settled", {})
-            ok = (r.get("exitCode") == 0 and r.get("protocolVersion") == 2 and r.get("roomSeed") == s["seed"]
+            ok = (r.get("exitCode") == 0 and r.get("protocolVersion") == 3 and r.get("roomSeed") == s["seed"]
                   and isinstance(st, dict) and bool(st) and "settleError" not in st
                   and st.get("sessionId") == r.get("sessionId") and r.get("sessionId", "").startswith("s_")
                   and int(r.get("counts", {}).get("states", 0)) >= 30)

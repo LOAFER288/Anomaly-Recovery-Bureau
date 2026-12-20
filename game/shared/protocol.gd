@@ -8,7 +8,7 @@
 
 class_name ArbProtocol
 
-const PROTOCOL_VERSION: int = 2
+const PROTOCOL_VERSION: int = 3
 const SILHOUETTE_REGISTRY_VERSION: int = 1
 const TICK_RATE: int = 30
 const FIXED_DT: float = 1.0 / 30.0
@@ -41,25 +41,28 @@ const MSG_RECOVERED: String = "recovered"
 const MSG_EXTRACTED: String = "extracted"
 const MSG_SETTLED: String = "settled"
 const MSG_NOTICE: String = "notice"
+const MSG_PROFILE: String = "profile"     # S12：按昵称的钱包/已拥有装备（仅发给本人）
+const MSG_COMBAT: String = "combat"       # S12：攻击/击杀/爆炸事件（广播）
 
 # ---- 字段白名单（协议契约本体；CI 校验脚本以此为镜像比对）----
 const FIELD_INPUT = ["t", "seq", "tick", "moveX", "moveY", "aimX", "aimY", "flags"]
 const FIELD_ROOM_STATIC = ["t", "protocolVersion", "roomSeed", "units", "origin", "cellSize", "walls", "blocksSight", "silhouetteRegistryVersion", "tickRate", "rooms", "colliders", "extraction", "size"]
-const FIELD_STATE = ["t", "tick", "serverNow", "phase", "players", "enemies", "items", "lights", "mission"]
+const FIELD_STATE = ["t", "tick", "serverNow", "phase", "players", "enemies", "items", "lights", "mission", "self"]
 const FIELD_STUB = ["id", "x", "y", "silhouetteId", "facingBand", "identityMark", "band"]
-const FIELD_PLAYER = ["id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying"]
-const FIELD_ENEMY = ["id", "x", "y", "alertBand"]
+const FIELD_PLAYER = ["id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying", "stance", "armorBand"]
+const FIELD_ENEMY = ["id", "x", "y", "alertBand", "dead"]
 const FIELD_ITEM = ["id", "x", "y", "surface"]
 const FIELD_LIGHT = ["id", "x", "y", "angle", "coneDeg", "range", "on", "intensity", "kind"]
 const FIELD_MISSION = ["id", "progress", "extractionOpen", "countdown"]
-const FIELD_L2_OBSERVABLE = ["x", "y", "surface", "cue", "healthBand", "flashlightOn", "alertBand", "carrying"]
+const FIELD_L2_OBSERVABLE = ["x", "y", "surface", "cue", "healthBand", "flashlightOn", "alertBand", "carrying", "stance", "armorBand", "dead"]
 const FIELD_NOISE = ["t", "id", "tick", "directionBand", "intensity", "kind", "distortion"]
-const FIELD_INTENT = ["t", "id", "kind", "seq", "itemId", "zoneId", "gesture"]
+const FIELD_INTENT = ["t", "id", "kind", "seq", "itemId", "zoneId", "gesture", "weapon"]
+const FIELD_SELF = ["ammo", "ammoMax", "throws", "throwsMax", "meds", "medsMax", "armor", "armorMax", "melee", "ranged", "throwable", "medkit", "meleeCd", "rangedCd", "throwCd", "healCd"]
 const FIELD_ACK = ["t", "id", "ok", "reason", "tick", "extractionId"]
 const FIELD_SETTLEMENT = ["extractionId", "sessionId", "missionId", "recovered", "penalties", "total", "durabilityChanges", "serverTime", "unlocks"]
 const FIELD_SETTLEMENT_RECOVERED = ["itemId", "value"]
 const FIELD_SETTLEMENT_PENALTY = ["reason", "value"]
-const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture", "drop", "speak"]
+const INTENT_KINDS = ["recover", "extract", "transfer", "toggleLight", "gesture", "drop", "speak", "attack", "heal", "buy"]
 const POSE_IDS = ["pose_stand", "pose_down", "pose_trapped"]
 const GESTURE_IDS = ["gesture_stop", "gesture_follow", "gesture_danger", "gesture_ok", "gesture_rescue", "gesture_look"]
 

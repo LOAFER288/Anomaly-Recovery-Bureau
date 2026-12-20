@@ -245,13 +245,13 @@ func _build_ui() -> void:
 
 	col.add_child(HSeparator.new())
 	var rules := Label.new()
-	rules.text = "一局流程：搜索 → 回收异常（E）→ 撤离窗 5:00 开 / 9:00 关 → 全员进撤离区自动登载 → 结算"
+	rules.text = "一局流程：搜索 → 回收异常（E）→ 撤离窗 5:00 开 / 9:00 关 → 全员进撤离区自动登载 → 结算（带出异常自动变卖货币，局内按 B 补给商店升级装备）"
 	rules.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	rules.add_theme_font_size_override("font_size", 13)
 	rules.add_theme_color_override("font_color", COL_TEXT)
 	col.add_child(rules)
 	var keys := Label.new()
-	keys.text = "WASD 移动 · 鼠标瞄准 · F 手电 · E 回收 · Q 放下 · 1–6 手势 · T 喊话 · H 帮助 · Esc 退出确认"
+	keys.text = "WASD 移动 · Ctrl 潜行 · Shift 奔跑 · 左键/J 近战 · 右键/K 射击 · G 投掷 · R 医疗 · F 手电 · E 回收 · B 商店 · H 帮助 · Esc 退出确认"
 	keys.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	keys.add_theme_font_size_override("font_size", 12)
 	keys.add_theme_color_override("font_color", COL_DIM)

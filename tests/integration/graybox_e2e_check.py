@@ -136,7 +136,7 @@ def main() -> int:
         ex = st.get("extraction", {})
         check(all(k in ex for k in ("x", "y", "w", "h")) and float(ex.get("w", 0)) > 0,
               f"2e.{name} extraction 含 x/y/w/h", f"={ex}")
-        check(int(st.get("protocolVersion", 0)) == 2 and int(st.get("tickRate2", 0)) == 30
+        check(int(st.get("protocolVersion", 0)) == 3 and int(st.get("tickRate2", 0)) == 30
               and int(st.get("silhouetteRegistryVersion", 0)) == 1 and float(st.get("cellSize", 0)) == 64.0
               and float(st.get("units", 0)) == 32.0 and bool(st.get("hasBlocksSight")) and bool(st.get("hasOrigin")),
               f"2f.{name} roomStatic 常量字段 (v2/tickRate30/registry1/cell64/units32/blocksSight/origin)")

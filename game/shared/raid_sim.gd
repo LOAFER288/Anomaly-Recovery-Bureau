@@ -38,6 +38,7 @@ const AnomalyConstants = preload("res://game/shared/anomaly/anomaly_constants.gd
 const EnvAnomalies = preload("res://game/shared/env_anomalies.gd")
 const EnemyAI = preload("res://game/shared/enemy_ai.gd")
 const MissionFlow = preload("res://game/shared/mission_flow.gd")
+const Equipment = preload("res://game/shared/equipment.gd")
 
 const ANOMALY_KINDS: Array = ["echo_canister", "mirror_moss", "negative_mass_stone", "hush_doll"]
 const EPS: float = 0.0001
@@ -65,6 +66,7 @@ var extracting_timer: float = 0.0
 var timeline_log: Array = []
 var threat_events: Array = []
 var player_battery: Dictionary = {}
+var player_equip: Dictionary = {}
 var player_identity: Dictionary = {}
 var rescue_progress: Dictionary = {}
 var invuln_timer: Dictionary = {}
@@ -161,7 +163,7 @@ func _init(room_seed_value: int, opts: Dictionary = {}) -> void:
 			enemies.append(agent)
 			enemy_prev_positions[agent.id] = Vector2(ex, ey)
 			enemy_step_timer[agent.id] = 0.0
-			world["enemies"][agent.id] = {"id": agent.id, "x": ex, "y": ey, "alertBand": 0}
+			world["enemies"][agent.id] = {"id": agent.id, "x": ex, "y": ey, "alertBand": 0, "dead": false}
 
 	_battery_init = float(opts.get("battery_init", BAL.FLASHLIGHT_BATTERY_INIT))
 	world["mission"] = mission.to_world_dict()
@@ -195,6 +197,10 @@ func add_player(session_id: String) -> Dictionary:
 	world["players"][session_id] = player
 	player_identity[session_id] = mark
 	player_battery[session_id] = _battery_init
+	player_equip[session_id] = _empty_equip()
+	player["stance"] = BAL.STANCE_WALK
+	player["armorBand"] = 0
+	world["players"][session_id] = player
 	step_noise_timer[session_id] = 0.0
 	prev_positions[session_id] = Vector2(sx, sy)
 	rescue_progress[session_id] = 0.0
@@ -219,6 +225,47 @@ func apply_unlock_battery(session_id: String, value: float) -> bool:
 	return true
 
 
+func apply_loadout(session_id: String, loadout: Dictionary) -> bool:
+	# S12（ADR-022）：按槽位装备（由 server 按昵称已拥有装备 best_loadout 得出）；数值取自 Equipment.CATALOG。
+	if not world["players"].has(session_id):
+		return false
+	var eq: Dictionary = _empty_equip()
+	var armor_id: String = str(loadout.get("armor", ""))
+	if Equipment.has_gear(armor_id):
+		var ad: Dictionary = Equipment.gear(armor_id)
+		eq["armor_id"] = armor_id
+		eq["armor_max"] = int(ad.get("armor", 0))
+		eq["armor"] = int(eq["armor_max"])
+	var melee_id: String = str(loadout.get("melee", ""))
+	if Equipment.has_gear(melee_id):
+		eq["melee_id"] = melee_id
+	var ranged_id: String = str(loadout.get("ranged", ""))
+	if Equipment.has_gear(ranged_id):
+		var rd: Dictionary = Equipment.gear(ranged_id)
+		eq["ranged_id"] = ranged_id
+		eq["ammo_max"] = int(rd.get("ammo", 0))
+		eq["ammo"] = int(eq["ammo_max"])
+	var throw_id: String = str(loadout.get("throwable", ""))
+	if Equipment.has_gear(throw_id):
+		var td: Dictionary = Equipment.gear(throw_id)
+		eq["throwable_id"] = throw_id
+		eq["throws_max"] = int(td.get("count", 0))
+		eq["throws"] = int(eq["throws_max"])
+	var med_id: String = str(loadout.get("medkit", ""))
+	if Equipment.has_gear(med_id):
+		var md: Dictionary = Equipment.gear(med_id)
+		eq["medkit_id"] = med_id
+		eq["meds_max"] = int(md.get("count", 0))
+		eq["meds"] = int(eq["meds_max"])
+	player_equip[session_id] = eq
+	var p: Dictionary = world["players"][session_id]
+	p["armorBand"] = _armor_band(int(eq["armor"]))
+	world["players"][session_id] = p
+	timeline_log.append({"tick": tick, "event": "loadout_applied", "sessionId": session_id,
+		"melee": str(eq["melee_id"]), "ranged": str(eq["ranged_id"]), "armor": int(eq["armor_max"])})
+	return true
+
+
 func remove_player(session_id: String) -> Dictionary:
 	if not world["players"].has(session_id):
 		return {"ok": false, "reason": "invalidState"}
@@ -236,6 +283,7 @@ func remove_player(session_id: String) -> Dictionary:
 	world["players"].erase(session_id)
 	lights.erase("fl_%s" % session_id)
 	player_battery.erase(session_id)
+	player_equip.erase(session_id)
 	step_noise_timer.erase(session_id)
 	prev_positions.erase(session_id)
 	rescue_progress.erase(session_id)
@@ -288,6 +336,8 @@ func step(p_tick: int, inputs_by_player: Dictionary, p_dt: float) -> void:
 		if int(world["players"][sid].get("healthBand", 2)) <= 0:
 			world["players"][sid]["speedMult"] = 0.0
 	world = ArbStep.step(world, _sanitize_inputs(inputs_by_player), dt, _rng_step)
+	_update_stances(inputs_by_player, pids)
+	_tick_equipment(dt, pids)
 
 	# ---- 阶段 2：手电（flags bit0 状态式）+ 电量 + 权威光源 ----
 	_apply_flashlight(inputs_by_player, pids)
@@ -331,6 +381,7 @@ func step(p_tick: int, inputs_by_player: Dictionary, p_dt: float) -> void:
 func _step_prepare(inputs_by_player: Dictionary) -> void:
 	var pids: Array = _player_ids()
 	world = ArbStep.step(world, _sanitize_inputs(inputs_by_player), dt, _rng_step)
+	_update_stances(inputs_by_player, pids)
 	_apply_flashlight(inputs_by_player, pids)
 	mission.update(tick, 0.0, world["players"], world["items"], dt)
 	world["mission"] = mission.to_world_dict()
@@ -472,10 +523,20 @@ func _collect_raw_noise(pids: Array) -> Array:
 		var pos := Vector2(float(p.get("x", 0.0)), float(p.get("y", 0.0)))
 		var prev: Vector2 = prev_positions.get(sid, pos)
 		if pos.distance_to(prev) > 0.5:
+			# S12（ADR-022）：脚步噪声按姿态（潜行 0.10 < 听觉下限 0.15 → 完全无声；奔跑 0.55 很吵）
+			var stance: int = int(p.get("stance", BAL.STANCE_WALK))
+			var interval: float = BAL.STEP_INTERVAL_S
+			var intensity: float = BAL.STEP_NOISE_INTENSITY
+			if stance == BAL.STANCE_CROUCH:
+				interval = BAL.STANCE_CROUCH_STEP_INTERVAL_S
+				intensity = BAL.STANCE_CROUCH_STEP_INTENSITY
+			elif stance == BAL.STANCE_SPRINT:
+				interval = BAL.STANCE_SPRINT_STEP_INTERVAL_S
+				intensity = BAL.STANCE_SPRINT_STEP_INTENSITY
 			step_noise_timer[sid] = float(step_noise_timer.get(sid, 0.0)) + dt
-			while float(step_noise_timer[sid]) >= BAL.STEP_INTERVAL_S:
-				step_noise_timer[sid] = float(step_noise_timer[sid]) - BAL.STEP_INTERVAL_S
-				raw.append(_make_raw_noise("noise", "step", BAL.STEP_NOISE_INTENSITY, pos.x, pos.y, sid, 0.0, "player"))
+			while float(step_noise_timer[sid]) >= interval:
+				step_noise_timer[sid] = float(step_noise_timer[sid]) - interval
+				raw.append(_make_raw_noise("noise", "step", intensity, pos.x, pos.y, sid, 0.0, "player"))
 	return raw
 
 
@@ -550,6 +611,10 @@ func _step_enemies(active_elapsed: float) -> void:
 		player_stats[sid] = _player_stats(sid)
 	var awake: bool = active_elapsed >= BAL.ENEMY_ACTIVATION_DELAY_S
 	for agent in enemies:
+		if agent.dead:
+			world["enemies"][agent.id] = {"id": agent.id, "x": agent.x, "y": agent.y, "alertBand": 0, "dead": true}
+			enemy_prev_positions[agent.id] = Vector2(agent.x, agent.y)
+			continue
 		var ctx: Dictionary = {
 			"players": world["players"],
 			"colliders": world["colliders"],
@@ -568,7 +633,7 @@ func _step_enemies(active_elapsed: float) -> void:
 			_apply_enemy_hit(agent, attack_target)
 		if bool(result.get("state_changed", false)):
 			timeline_log.append({"tick": tick, "event": "enemy_state", "enemyId": agent.id, "state": agent.state})
-		world["enemies"][agent.id] = {"id": agent.id, "x": agent.x, "y": agent.y, "alertBand": agent.alert_band()}
+		world["enemies"][agent.id] = {"id": agent.id, "x": agent.x, "y": agent.y, "alertBand": agent.alert_band(), "dead": false}
 		# 听伥脚步：移动时每 0.5s 一条 noise(0.25, kind=step, origin=敌id)，下一 tick 进入噪声通道
 		var prev: Vector2 = enemy_prev_positions.get(agent.id, Vector2(agent.x, agent.y))
 		if Vector2(agent.x, agent.y).distance_to(prev) > 0.5 and agent.state != "idle":
@@ -602,6 +667,21 @@ func _apply_enemy_hit(agent, target_sid: String) -> void:
 		return
 	var p: Dictionary = world["players"][target_sid]
 	if int(p.get("healthBand", 2)) <= 0:
+		return
+	var hit_band: int = _direction_band(agent.x - float(p.get("x", 0.0)), agent.y - float(p.get("y", 0.0)))
+	var eq_hit: Dictionary = player_equip.get(target_sid, {})
+	if not eq_hit.is_empty() and int(eq_hit.get("armor", 0)) > 0:
+		# S12（ADR-022）：护甲先吸收这一次受击（不降血档；仍发威胁提示 + 撞击噪声）
+		eq_hit["armor"] = int(eq_hit["armor"]) - 1
+		player_equip[target_sid] = eq_hit
+		p["armorBand"] = _armor_band(int(eq_hit["armor"]))
+		world["players"][target_sid] = p
+		_pending_noise.append(_make_raw_noise(
+			"noise", "impact", BAL.ENEMY_ATTACK_NOISE_INTENSITY,
+			float(p.get("x", 0.0)), float(p.get("y", 0.0)), target_sid, 0.0, "impact"
+		))
+		threat_events.append({"tick": tick, "sessionId": target_sid, "directionBand": hit_band, "enemyId": agent.id})
+		timeline_log.append({"tick": tick, "event": "armor_hit", "sessionId": target_sid, "armor": int(eq_hit["armor"])})
 		return
 	var health: int = int(p.get("healthBand", 2))
 	var inv: float = float(invuln_timer.get(target_sid, 0.0))
@@ -809,6 +889,7 @@ func extract(session_id: String) -> Dictionary:
 		world["players"].erase(sid)
 		lights.erase("fl_%s" % sid)
 		player_battery.erase(sid)
+		player_equip.erase(sid)
 		rescue_progress.erase(sid)
 		invuln_timer.erase(sid)
 		step_noise_timer.erase(sid)
@@ -830,6 +911,215 @@ func extract(session_id: String) -> Dictionary:
 		"extractionIds": extraction_ids, "extracted": sids,
 		"missionComplete": mission.mission_complete,
 	}
+
+
+# =========================================================================
+# S12（ADR-022）：装备动作——近战 / 远程 / 投掷 / 医疗（server 意图层调用；全部确定性）
+# =========================================================================
+
+func melee_attack(session_id: String) -> Dictionary:
+	if phase != PHASE_ACTIVE:
+		return _fail("invalidState")
+	if not world["players"].has(session_id):
+		return _fail("invalidState")
+	var p: Dictionary = world["players"][session_id]
+	if int(p.get("healthBand", 2)) <= 0:
+		return _fail("invalidState")
+	var eq: Dictionary = player_equip.get(session_id, {})
+	var gid: String = str(eq.get("melee_id", ""))
+	if gid == "" or not Equipment.has_gear(gid):
+		return _fail("invalidState")
+	if float(eq.get("melee_cd", 0.0)) > 0.0:
+		return _fail("cooldown")
+	var def: Dictionary = Equipment.gear(gid)
+	var px: float = float(p.get("x", 0.0))
+	var py: float = float(p.get("y", 0.0))
+	var angle: float = float(p.get("angle", 0.0))
+	var max_r: float = float(def.get("range", 56.0)) + BAL.ENEMY_RADIUS
+	var best_agent = null
+	var best_d: float = INF
+	for agent in enemies:
+		if agent.dead:
+			continue
+		var d: float = Vector2(agent.x - px, agent.y - py).length()
+		if d > max_r:
+			continue
+		if not MapGen.line_clear(px, py, agent.x, agent.y, _wall_lines):
+			continue
+		if d > 1.0:
+			var ang: float = atan2(agent.y - py, agent.x - px)
+			if absf(wrapf(ang - angle, -PI, PI)) > deg_to_rad(BAL.MELEE_ARC_HALF_DEG):
+				continue
+		if d < best_d - 0.0001 or (absf(d - best_d) <= 0.0001 and (best_agent == null or agent.id < best_agent.id)):
+			best_d = d
+			best_agent = agent
+	eq["melee_cd"] = float(def.get("cd", 0.55))
+	player_equip[session_id] = eq
+	var hit: bool = best_agent != null
+	var hit_id: String = ""
+	var killed: bool = false
+	var tx: float = px
+	var ty: float = py
+	if hit:
+		hit_id = str(best_agent.id)
+		tx = best_agent.x
+		ty = best_agent.y
+		killed = _damage_enemy(best_agent, int(def.get("damage", 40)), session_id)
+	_pending_noise.append(_make_raw_noise("noise", "impact", float(def.get("noise", 0.30)), px, py, session_id, 0.0, "impact"))
+	timeline_log.append({"tick": tick, "event": "player_melee", "sessionId": session_id, "hit": hit,
+		"enemyId": hit_id, "killed": killed})
+	return {"ok": true, "reason": "", "hit": hit, "enemyId": hit_id, "killed": killed, "x": tx, "y": ty}
+
+
+func ranged_attack(session_id: String) -> Dictionary:
+	if phase != PHASE_ACTIVE:
+		return _fail("invalidState")
+	if not world["players"].has(session_id):
+		return _fail("invalidState")
+	var p: Dictionary = world["players"][session_id]
+	if int(p.get("healthBand", 2)) <= 0:
+		return _fail("invalidState")
+	var eq: Dictionary = player_equip.get(session_id, {})
+	var gid: String = str(eq.get("ranged_id", ""))
+	if gid == "" or not Equipment.has_gear(gid):
+		return _fail("invalidState")
+	if float(eq.get("ranged_cd", 0.0)) > 0.0:
+		return _fail("cooldown")
+	if int(eq.get("ammo", 0)) <= 0:
+		return _fail("invalidState")
+	var def: Dictionary = Equipment.gear(gid)
+	var px: float = float(p.get("x", 0.0))
+	var py: float = float(p.get("y", 0.0))
+	var angle: float = float(p.get("angle", 0.0))
+	var dir := Vector2(cos(angle), sin(angle))
+	var max_r: float = float(def.get("range", 300.0))
+	var best_agent = null
+	var best_proj: float = INF
+	for agent in enemies:
+		if agent.dead:
+			continue
+		var rel := Vector2(agent.x - px, agent.y - py)
+		var proj: float = rel.dot(dir)
+		if proj < -BAL.ENEMY_RADIUS or proj > max_r + BAL.ENEMY_RADIUS:
+			continue
+		var perp: float = absf(rel.x * dir.y - rel.y * dir.x)
+		if perp > BAL.ENEMY_RADIUS + 8.0:
+			continue
+		if not MapGen.line_clear(px, py, agent.x, agent.y, _wall_lines):
+			continue
+		if proj < best_proj - 0.0001 or (absf(proj - best_proj) <= 0.0001 and (best_agent == null or agent.id < best_agent.id)):
+			best_proj = proj
+			best_agent = agent
+	eq["ammo"] = int(eq["ammo"]) - 1
+	eq["ranged_cd"] = float(def.get("cd", 0.35))
+	player_equip[session_id] = eq
+	var hit: bool = best_agent != null
+	var hit_id: String = ""
+	var killed: bool = false
+	var tx: float = px + dir.x * minf(max_r, 200.0)
+	var ty: float = py + dir.y * minf(max_r, 200.0)
+	if hit:
+		hit_id = str(best_agent.id)
+		tx = best_agent.x
+		ty = best_agent.y
+		killed = _damage_enemy(best_agent, int(def.get("damage", 20)), session_id)
+	_pending_noise.append(_make_raw_noise("noise", "impact", float(def.get("noise", 0.85)), px, py, session_id, 0.0, "impact"))
+	timeline_log.append({"tick": tick, "event": "player_ranged", "sessionId": session_id, "hit": hit,
+		"enemyId": hit_id, "killed": killed, "ammo": int(eq["ammo"])})
+	return {"ok": true, "reason": "", "hit": hit, "enemyId": hit_id, "killed": killed, "x": tx, "y": ty}
+
+
+func throw_attack(session_id: String) -> Dictionary:
+	if phase != PHASE_ACTIVE:
+		return _fail("invalidState")
+	if not world["players"].has(session_id):
+		return _fail("invalidState")
+	var p: Dictionary = world["players"][session_id]
+	if int(p.get("healthBand", 2)) <= 0:
+		return _fail("invalidState")
+	var eq: Dictionary = player_equip.get(session_id, {})
+	var gid: String = str(eq.get("throwable_id", ""))
+	if gid == "" or not Equipment.has_gear(gid):
+		return _fail("invalidState")
+	if float(eq.get("throw_cd", 0.0)) > 0.0:
+		return _fail("cooldown")
+	if int(eq.get("throws", 0)) <= 0:
+		return _fail("invalidState")
+	var def: Dictionary = Equipment.gear(gid)
+	var px: float = float(p.get("x", 0.0))
+	var py: float = float(p.get("y", 0.0))
+	var angle: float = float(p.get("angle", 0.0))
+	var dir := Vector2(cos(angle), sin(angle))
+	var max_r: float = float(def.get("range", 220.0))
+	var target := Vector2(px, py) + dir * max_r
+	var steps: int = int(max_r / 8.0)
+	for i in range(1, steps + 1):
+		var d: float = minf(max_r, float(i) * 8.0)
+		var cand: Vector2 = Vector2(px, py) + dir * d
+		if not MapGen.line_clear(px, py, cand.x, cand.y, _wall_lines):
+			break
+		target = cand
+	eq["throws"] = int(eq["throws"]) - 1
+	eq["throw_cd"] = float(def.get("cd", 0.90))
+	player_equip[session_id] = eq
+	var radius: float = float(def.get("radius", 96.0))
+	var dmg: int = int(def.get("damage", 80))
+	var hits: Array = []
+	var any_killed: bool = false
+	for agent in enemies:
+		if agent.dead:
+			continue
+		if Vector2(agent.x - target.x, agent.y - target.y).length() <= radius + BAL.ENEMY_RADIUS:
+			hits.append(str(agent.id))
+			if _damage_enemy(agent, dmg, session_id):
+				any_killed = true
+	_pending_noise.append(_make_raw_noise("noise", "burst", float(def.get("noise", 0.95)), target.x, target.y, session_id, 0.0, "burst"))
+	timeline_log.append({"tick": tick, "event": "player_throw", "sessionId": session_id, "x": target.x, "y": target.y,
+		"hits": hits.size(), "killed": any_killed})
+	return {"ok": true, "reason": "", "hit": not hits.is_empty(),
+		"enemyId": str(hits[0]) if hits.size() > 0 else "", "killed": any_killed,
+		"x": target.x, "y": target.y}
+
+
+func heal(session_id: String) -> Dictionary:
+	if phase != PHASE_ACTIVE:
+		return _fail("invalidState")
+	if not world["players"].has(session_id):
+		return _fail("invalidState")
+	var p: Dictionary = world["players"][session_id]
+	var hb: int = int(p.get("healthBand", 2))
+	if hb <= 0 or hb >= BAL.PLAYER_MAX_HEALTH_BAND:
+		return _fail("invalidState")
+	var eq: Dictionary = player_equip.get(session_id, {})
+	var gid: String = str(eq.get("medkit_id", ""))
+	if gid == "" or not Equipment.has_gear(gid):
+		return _fail("invalidState")
+	if float(eq.get("heal_cd", 0.0)) > 0.0:
+		return _fail("cooldown")
+	if int(eq.get("meds", 0)) <= 0:
+		return _fail("invalidState")
+	var def: Dictionary = Equipment.gear(gid)
+	eq["meds"] = int(eq["meds"]) - 1
+	eq["heal_cd"] = float(def.get("cd", 0.80))
+	player_equip[session_id] = eq
+	var new_hb: int = mini(BAL.PLAYER_MAX_HEALTH_BAND, hb + int(def.get("heal", 1)))
+	p["healthBand"] = new_hb
+	world["players"][session_id] = p
+	timeline_log.append({"tick": tick, "event": "player_heal", "sessionId": session_id, "healthBand": new_hb, "meds": int(eq["meds"])})
+	return {"ok": true, "reason": "", "healthBand": new_hb}
+
+
+func _damage_enemy(agent, dmg: int, by_sid: String) -> bool:
+	if agent == null or agent.dead:
+		return false
+	var killed: bool = agent.take_damage(dmg)
+	if killed:
+		agent.die_tick = tick
+		timeline_log.append({"tick": tick, "event": "enemy_killed", "enemyId": agent.id, "by": by_sid})
+		world["enemies"][agent.id] = {"id": agent.id, "x": agent.x, "y": agent.y, "alertBand": 0, "dead": true}
+	else:
+		timeline_log.append({"tick": tick, "event": "enemy_hit", "enemyId": agent.id, "by": by_sid, "hp": agent.hp})
+	return killed
 
 
 func trigger_blackout(room_id: String) -> bool:
@@ -873,6 +1163,7 @@ func payload_for(observer_id: String) -> Dictionary:
 		"observer": observer_id, "tick": tick,
 		"players": {}, "enemies": {}, "items": {}, "lights": {}, "noises": [],
 		"mission": mission.to_world_dict(),
+		"self": _self_view(observer_id),
 	}
 	if not world["players"].has(observer_id):
 		return out
@@ -952,12 +1243,20 @@ func world_signature() -> String:
 	for sid_v in pids:
 		var sid: String = str(sid_v)
 		var p: Dictionary = world["players"][sid]
-		parts.append("P|%s|%.3f|%.3f|%.3f|%s|%d|%s|%.3f|%.3f|%d|%d" % [
+		parts.append("P|%s|%.3f|%.3f|%.3f|%s|%d|%s|%.3f|%.3f|%d|%d|%d|%d" % [
 			sid, float(p.get("x", 0.0)), float(p.get("y", 0.0)), float(p.get("angle", 0.0)),
 			str(bool(p.get("flashlightOn", false))), int(p.get("healthBand", 2)),
 			_join_sorted(p.get("carrying", [])), float(p.get("speedMult", 1.0)),
 			float(player_battery.get(sid, 0.0)),
 			int(player_identity.get(sid, 0)), int(round(float(invuln_timer.get(sid, 0.0)) * 1000.0)),
+			int(p.get("stance", 0)), int(p.get("armorBand", 0)),
+		])
+		var eq_s: Dictionary = player_equip.get(sid, {})
+		parts.append("EQ|%s|%d|%d|%d|%d|%d|%s|%s|%s|%s" % [
+			sid, int(eq_s.get("armor", 0)), int(eq_s.get("ammo", 0)), int(eq_s.get("throws", 0)),
+			int(eq_s.get("meds", 0)), int(round(float(eq_s.get("melee_cd", 0.0)) * 1000.0)),
+			str(eq_s.get("melee_id", "")), str(eq_s.get("ranged_id", "")),
+			str(eq_s.get("throwable_id", "")), str(eq_s.get("medkit_id", "")),
 		])
 	var iids: Array = world["items"].keys()
 	iids.sort()
@@ -966,9 +1265,9 @@ func world_signature() -> String:
 		var it: Dictionary = world["items"][iid]
 		parts.append("I|%s|%.3f|%.3f|%s" % [iid, float(it["x"]), float(it["y"]), str(it.get("carriedBy", ""))])
 	for agent in enemies:
-		parts.append("E|%s|%.3f|%.3f|%.3f|%s|%d|%.2f|%.2f|%d" % [
+		parts.append("E|%s|%.3f|%.3f|%.3f|%s|%d|%.2f|%.2f|%d|%d|%s" % [
 			agent.id, agent.x, agent.y, agent.angle, agent.state, agent.alert_band(),
-			agent.goal_x, agent.goal_y, agent.state_history.size(),
+			agent.goal_x, agent.goal_y, agent.state_history.size(), agent.hp, str(agent.dead),
 		])
 	var lids: Array = lights.keys()
 	lids.sort()
@@ -1012,10 +1311,12 @@ func export_player(session_id: String) -> Dictionary:
 		"invuln": float(invuln_timer.get(session_id, 0.0)),
 		"rescue": float(rescue_progress.get(session_id, 0.0)),
 		"step_timer": float(step_noise_timer.get(session_id, 0.0)),
+		"equip": player_equip.get(session_id, {}).duplicate(true),
 	}
 	world["players"].erase(session_id)
 	lights.erase("fl_%s" % session_id)
 	player_battery.erase(session_id)
+	player_equip.erase(session_id)
 	invuln_timer.erase(session_id)
 	rescue_progress.erase(session_id)
 	step_noise_timer.erase(session_id)
@@ -1032,6 +1333,11 @@ func import_player(session_id: String, snap: Dictionary) -> bool:
 		return false
 	world["players"][session_id] = player
 	player_battery[session_id] = float(snap.get("battery", BAL.FLASHLIGHT_BATTERY_INIT))
+	var snap_eq: Variant = snap.get("equip", null)
+	if snap_eq is Dictionary and not (snap_eq as Dictionary).is_empty():
+		player_equip[session_id] = (snap_eq as Dictionary).duplicate(true)
+	else:
+		player_equip[session_id] = _empty_equip()
 	var mark: int = int(snap.get("identityMark", 0))
 	if mark > 0:
 		player_identity[session_id] = mark
@@ -1063,6 +1369,7 @@ func discard_parked_player(snap: Dictionary) -> void:
 			world["items"][item_id] = it
 	if sid != "":
 		player_identity.erase(sid)
+		player_equip.erase(sid)
 	timeline_log.append({"tick": tick, "event": "player_discarded", "sessionId": sid})
 
 
@@ -1140,6 +1447,65 @@ func _identity_in_use(mark: int) -> bool:
 		if int(player_identity[sid]) == mark:
 			return true
 	return false
+
+
+func _update_stances(inputs_by_player: Dictionary, pids: Array) -> void:
+	for sid_v in pids:
+		var sid: String = str(sid_v)
+		var flags: int = 0
+		if inputs_by_player.has(sid) and inputs_by_player[sid] is Dictionary:
+			flags = int(inputs_by_player[sid].get("flags", 0))
+		var st: int = BAL.STANCE_WALK
+		if (flags & BAL.INPUT_FLAG_CROUCH) != 0:
+			st = BAL.STANCE_CROUCH
+		elif (flags & BAL.INPUT_FLAG_SPRINT) != 0:
+			st = BAL.STANCE_SPRINT
+		var p: Dictionary = world["players"][sid]
+		p["stance"] = st
+		world["players"][sid] = p
+
+
+func _tick_equipment(dt: float, pids: Array) -> void:
+	for sid_v in pids:
+		var sid: String = str(sid_v)
+		var eq: Dictionary = player_equip.get(sid, {})
+		if eq.is_empty():
+			continue
+		for key in ["melee_cd", "ranged_cd", "throw_cd", "heal_cd"]:
+			if float(eq.get(key, 0.0)) > 0.0:
+				eq[key] = maxf(0.0, float(eq[key]) - dt)
+		player_equip[sid] = eq
+
+
+static func _empty_equip() -> Dictionary:
+	return {
+		"armor_id": "", "armor": 0, "armor_max": 0,
+		"melee_id": "", "ranged_id": "", "throwable_id": "", "medkit_id": "",
+		"ammo": 0, "ammo_max": 0, "throws": 0, "throws_max": 0, "meds": 0, "meds_max": 0,
+		"melee_cd": 0.0, "ranged_cd": 0.0, "throw_cd": 0.0, "heal_cd": 0.0,
+	}
+
+
+static func _armor_band(armor: int) -> int:
+	if armor <= 0:
+		return 0
+	return 1 if armor == 1 else 2
+
+
+func _self_view(sid: String) -> Dictionary:
+	var eq: Dictionary = player_equip.get(sid, {})
+	return {
+		"ammo": int(eq.get("ammo", 0)), "ammoMax": int(eq.get("ammo_max", 0)),
+		"throws": int(eq.get("throws", 0)), "throwsMax": int(eq.get("throws_max", 0)),
+		"meds": int(eq.get("meds", 0)), "medsMax": int(eq.get("meds_max", 0)),
+		"armor": int(eq.get("armor", 0)), "armorMax": int(eq.get("armor_max", 0)),
+		"melee": str(eq.get("melee_id", "")), "ranged": str(eq.get("ranged_id", "")),
+		"throwable": str(eq.get("throwable_id", "")), "medkit": str(eq.get("medkit_id", "")),
+		"meleeCd": snappedf(maxf(0.0, float(eq.get("melee_cd", 0.0))), 0.01),
+		"rangedCd": snappedf(maxf(0.0, float(eq.get("ranged_cd", 0.0))), 0.01),
+		"throwCd": snappedf(maxf(0.0, float(eq.get("throw_cd", 0.0))), 0.01),
+		"healCd": snappedf(maxf(0.0, float(eq.get("heal_cd", 0.0))), 0.01),
+	}
 
 
 func _sanitize_inputs(inputs_by_player: Dictionary) -> Dictionary:
@@ -1248,6 +1614,8 @@ func _entity_view(kind: String, entity_id: String, band: int) -> Dictionary:
 				stub["healthBand"] = int(p.get("healthBand", 2))
 				stub["flashlightOn"] = bool(p.get("flashlightOn", false))
 				stub["alertBand"] = 0
+				stub["stance"] = int(p.get("stance", 0))
+				stub["armorBand"] = int(p.get("armorBand", 0))
 				var carrying: Array = p.get("carrying", [])
 				stub["carrying"] = carrying.duplicate()
 			return stub
@@ -1271,6 +1639,7 @@ func _entity_view(kind: String, entity_id: String, band: int) -> Dictionary:
 				stub_e["healthBand"] = 0
 				stub_e["flashlightOn"] = false
 				stub_e["alertBand"] = e_alert
+				stub_e["dead"] = agent.dead if agent != null else false
 				stub_e["carrying"] = []
 			return stub_e
 		"item":

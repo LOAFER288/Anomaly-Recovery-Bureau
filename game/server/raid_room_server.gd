@@ -24,6 +24,7 @@ const BAL = preload("res://game/shared/balance.gd")
 const MapGen = preload("res://game/shared/mapgen.gd")
 const Sim = preload("res://game/shared/raid_sim.gd")
 const SilCore = preload("res://game/server/silhouette.gd")
+const Equipment = preload("res://game/shared/equipment.gd")
 
 const FIXED_DT: float = 1.0 / 30.0
 const MAX_CLIENTS: int = 4
@@ -40,6 +41,9 @@ var battery_init_opt: float = -1.0
 var db_path: String = ""
 var settle_script_path: String = ""
 var enemy_count_opt: int = -1
+# S12（ADR-022）：--starter-gear=0 关闭入局装备（旧听伥受击用例保持裸装口径；默认开启）
+var starter_gear_opt: int = -1
+var starter_gear_enabled: bool = true
 # S8-1（ADR-016）：TEST_OVERRIDE——首只听伥在 sim 初始化后传送到指定世界坐标 "x,y"（仅联机测试定位用）。
 var enemy_at_opt: String = ""
 var _enemy_at: Vector2 = Vector2.ZERO
@@ -93,6 +97,8 @@ var intents_this_tick: Dictionary = {}
 var cooldown_until: Dictionary = {}
 var settled_sessions: Dictionary = {}
 var nickname_unlocks: Dictionary = {}
+# S12（ADR-022）：sid -> {nickname, currency, extractions, highValueExtractions, lifetimeValue, gear:[], unlocks:[]}
+var session_profile: Dictionary = {}
 
 var _rng_net
 var _session_seq: int = 0
@@ -129,6 +135,8 @@ func _initialize() -> void:
 			transport_mode = text.substr(12)
 		elif text.begins_with("--enemy-count="):
 			enemy_count_opt = int(text.substr(14))
+		elif text.begins_with("--starter-gear="):
+			starter_gear_opt = int(text.substr(15))
 		elif text.begins_with("--enemy-at="):
 			enemy_at_opt = text.substr(11)
 		elif text.begins_with("--session-start="):
@@ -151,6 +159,8 @@ func _initialize() -> void:
 		_sidecar_guard_timeout_s = 0.0
 	if battery_init_opt > 0.0:
 		_battery_init = battery_init_opt
+	if starter_gear_opt == 0:
+		starter_gear_enabled = false
 	if session_start_opt > 0:
 		_session_seq = session_start_opt - 1
 		print("[SERVER] SESSION_BLOCK start=", session_start_opt, " first=s_", "%02d" % session_start_opt)
@@ -222,6 +232,8 @@ func _initialize() -> void:
 		print("[SERVER] TEST_OVERRIDE window_open=", sim.mission.open_at, " window_close=", sim.mission.close_at)
 	if battery_init_opt > 0.0:
 		print("[SERVER] TEST_OVERRIDE battery_init=", _battery_init)
+	if starter_gear_opt == 0:
+		print("[SERVER] TEST_OVERRIDE starter_gear=0")
 	if force_blackout_room != "":
 		print("[SERVER] TEST_OVERRIDE force_blackout room=r", force_blackout_room)
 	if enemy_count_opt >= 0:
@@ -282,6 +294,7 @@ func _on_peer_disconnected(peer_id: int) -> void:
 	if token2 != "" and str(token_to_session.get(token2, "")) == sid:
 		token_to_session.erase(token2)
 	session_info.erase(sid)
+	session_profile.erase(sid)
 	settled_sessions.erase(sid)
 
 
@@ -347,7 +360,8 @@ func _handle_hello(peer_id: int, data: Dictionary) -> void:
 		print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=full")
 		_send_json(peer_id, {"t": Protocol.MSG_NOTICE, "level": "warn", "text": "room full"})
 		return
-	var req_path: String = _write_sidecar_request({"op": "unlocks", "nickname": nickname})
+	var starter_list: Array = Equipment.STARTER_GEAR if starter_gear_enabled else []
+	var req_path: String = _write_sidecar_request({"op": "unlocks", "nickname": nickname, "starter": starter_list})
 	if req_path == "":
 		print("[SERVER] PERSIST_ERROR rc=-2 out=cannot write request file")
 		_complete_new_join(peer_id, nickname, token, {"ok": false, "error": "cannot write request file", "code": -2}, -1)
@@ -409,11 +423,30 @@ func _complete_new_join(peer_id: int, nickname: String, token: String, unlocks_r
 		print("[SERVER] JOIN_REJECT peer=", peer_id, " reason=", str(add.get("reason", "")))
 		return
 	# S3-2：按昵称取跨局解锁（profile_unlocks），battery_pack → 初始电量 100→150。
+	# S12（ADR-022）：同一响应带钱包/已拥有装备；入局按 best_loadout 发装备（--starter-gear=0 关闭）。
+	session_profile[sid] = {"nickname": nickname, "currency": 0, "extractions": 0,
+		"highValueExtractions": 0, "lifetimeValue": 0, "gear": [], "unlocks": []}
 	if not nickname.is_empty():
 		var prof: Dictionary = {}
+		var prof_gear: Array = []
+		var prof_unlocks: Array = []
 		if bool(unlocks_res.get("ok", false)):
 			for u in unlocks_res.get("unlocks", []):
 				prof[str(u)] = true
+				prof_unlocks.append(str(u))
+			var gear_v: Variant = unlocks_res.get("gear", [])
+			if gear_v is Array:
+				for g in gear_v:
+					prof_gear.append(str(g))
+			session_profile[sid] = {
+				"nickname": nickname,
+				"currency": int(unlocks_res.get("currency", 0)),
+				"extractions": int(unlocks_res.get("extractions", 0)),
+				"highValueExtractions": int(unlocks_res.get("highValueExtractions", 0)),
+				"lifetimeValue": int(unlocks_res.get("lifetimeValue", 0)),
+				"gear": prof_gear.duplicate(),
+				"unlocks": prof_unlocks.duplicate(),
+			}
 		else:
 			print("[SERVER] PERSIST_ERROR rc=", unlocks_res.get("code", -1), " out=", str(unlocks_res.get("error", "")).substr(0, 300))
 			print("[SERVER] PROFILE_ERROR op=unlocks nick=", nickname, " detail=", str(unlocks_res.get("error", "")))
@@ -421,7 +454,16 @@ func _complete_new_join(peer_id: int, nickname: String, token: String, unlocks_r
 		if prof.has(BAL.UNLOCK_BATTERY_PACK_ID):
 			sim.apply_unlock_battery(sid, BAL.FLASHLIGHT_BATTERY_INIT_UNLOCKED)
 		print("[SERVER] PROFILE nick=", nickname, " unlocks=", prof.keys(),
-			" batteryInit=", float(sim.player_battery.get(sid, _battery_init)))
+			" batteryInit=", float(sim.player_battery.get(sid, _battery_init)),
+			" currency=", int(session_profile[sid].get("currency", 0)),
+			" hv=", int(session_profile[sid].get("highValueExtractions", 0)),
+			" gear=", session_profile[sid].get("gear", []))
+		if starter_gear_enabled:
+			var lo: Dictionary = Equipment.best_loadout(prof_gear)
+			if sim.apply_loadout(sid, lo):
+				print("[SERVER] LOADOUT session=", sid, " armor=", str(lo.get("armor", "")),
+					" melee=", str(lo.get("melee", "")), " ranged=", str(lo.get("ranged", "")),
+					" throwable=", str(lo.get("throwable", "")), " medkit=", str(lo.get("medkit", "")))
 	token = _make_token()
 	token_to_session[token] = sid
 	session_info[sid] = {"token": token, "nickname": nickname, "mark": int(add.get("identityMark", 0)), "joined_tick": tick}
@@ -459,6 +501,7 @@ func _join_online(peer_id: int, sid: String, nickname: String, token: String, re
 		"rejoinToken": str(session_info[sid].get("token", token)),
 		"rejoined": restored, "phase": sim.phase,
 		"batteryInit": float(sim.player_battery.get(sid, _battery_init)),
+		"profile": _profile_dict(sid),
 	}, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
 	_send_json(peer_id, _room_static_payload(), MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
 	if restored:
@@ -468,6 +511,99 @@ func _join_online(peer_id: int, sid: String, nickname: String, token: String, re
 			" spawn=(%.1f,%.1f)" % [sx, sy], " tick=", tick)
 	# 重连/首包要求：roomStatic 之后立刻发当前 band 全量 payload
 	_send_state_to(sid)
+
+
+# =========================================================================
+# S12（ADR-022）：档案 / 商店购买
+# =========================================================================
+
+func _profile_dict(sid: String) -> Dictionary:
+	var pr: Dictionary = session_profile.get(sid, {})
+	return {
+		"nickname": str(pr.get("nickname", "")),
+		"currency": int(pr.get("currency", 0)),
+		"extractions": int(pr.get("extractions", 0)),
+		"highValueExtractions": int(pr.get("highValueExtractions", 0)),
+		"lifetimeValue": int(pr.get("lifetimeValue", 0)),
+		"gear": (pr.get("gear", []) as Array).duplicate(),
+		"unlocks": (pr.get("unlocks", []) as Array).duplicate(),
+	}
+
+
+func _send_profile(sid: String) -> void:
+	var peer_id: int = int(session_to_peer.get(sid, 0))
+	if peer_id == 0:
+		return
+	var msg: Dictionary = _profile_dict(sid)
+	msg["t"] = Protocol.MSG_PROFILE
+	_send_json(peer_id, msg, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+
+
+func _profile_credit_for(summary: Dictionary, sid: String) -> Dictionary:
+	var pr: Dictionary = session_profile.get(sid, {})
+	var nickname: String = str(pr.get("nickname", ""))
+	if nickname == "":
+		return {}
+	var rec_value: int = 0
+	for r_v in summary.get("recovered", []):
+		if r_v is Dictionary:
+			rec_value += int((r_v as Dictionary).get("value", 0))
+	return {
+		"nickname": nickname,
+		"recoveredValue": rec_value,
+		"highValue": rec_value >= BAL.HIGH_VALUE_EXTRACTION_VALUE,
+		"milestones": Equipment.milestones_for_sidecar(),
+	}
+
+
+func _handle_shop_buy(session: String, intent_id: int, gear_id: String) -> void:
+	# 补给商店购买：目录/价格/门槛取自 GDScript Equipment（服务端权威），sidecar 原子校验余额并入档。
+	var pr: Dictionary = session_profile.get(session, {})
+	var nick: String = str(pr.get("nickname", ""))
+	if nick == "":
+		_fail_intent(session, intent_id, "invalidState", "buy")
+		print("[SERVER] SHOP_BUY session=", session, " gear=", gear_id, " ok=false reason=no_nickname tick=", tick)
+		return
+	if not Equipment.has_gear(gear_id):
+		_fail_intent(session, intent_id, "invalidState", "buy")
+		print("[SERVER] SHOP_BUY session=", session, " nick=", nick, " gear=", gear_id, " ok=false reason=unknown_gear tick=", tick)
+		return
+	var def: Dictionary = Equipment.gear(gear_id)
+	var price: int = int(def.get("price", 0))
+	if price <= 0:
+		_fail_intent(session, intent_id, "invalidState", "buy")
+		print("[SERVER] SHOP_BUY session=", session, " nick=", nick, " gear=", gear_id, " ok=false reason=starter_gear tick=", tick)
+		return
+	var owned_now: Array = pr.get("gear", [])
+	if owned_now.has(gear_id):
+		_fail_intent(session, intent_id, "invalidState", "buy")
+		print("[SERVER] SHOP_BUY session=", session, " nick=", nick, " gear=", gear_id, " ok=false reason=alreadyOwned currency=", int(pr.get("currency", 0)), " tick=", tick)
+		return
+	var req_path: String = _write_sidecar_request({
+		"op": "shop_buy", "nickname": nick, "gearId": gear_id,
+		"price": price, "requiresHv": int(def.get("requiresHv", 0)),
+	})
+	if req_path == "":
+		_fail_intent(session, intent_id, "invalidState", "buy")
+		print("[SERVER] SHOP_BUY session=", session, " nick=", nick, " gear=", gear_id, " ok=false reason=request_file tick=", tick)
+		return
+	var args: PackedStringArray = _guard_args(PackedStringArray([settle_script_path, "--db", db_path, "--json-file", req_path]))
+	var res: Dictionary = _exec_sidecar_raw(args)
+	if not bool(res.get("ok", false)):
+		_fail_intent(session, intent_id, "invalidState", "buy")
+		print("[SERVER] SHOP_BUY session=", session, " nick=", nick, " gear=", gear_id, " ok=false reason=", str(res.get("error", "sidecar_failed")).substr(0, 60), " tick=", tick)
+		return
+	pr["currency"] = int(res.get("currency", 0))
+	pr["highValueExtractions"] = int(res.get("highValueExtractions", pr.get("highValueExtractions", 0)))
+	var new_gear: Array = []
+	for g in res.get("gear", []):
+		new_gear.append(str(g))
+	pr["gear"] = new_gear
+	session_profile[session] = pr
+	_ok_ack(session, intent_id)
+	_send_profile(session)
+	print("[SERVER] SHOP_BUY session=", session, " nick=", nick, " gear=", gear_id, " price=", price,
+		" ok=true currency=", int(pr.get("currency", 0)), " tick=", tick)
 
 
 func _handle_input(peer_id: int, sid: String, data: Dictionary) -> void:
@@ -669,7 +805,11 @@ func _process_intent(session: String, data: Dictionary) -> void:
 		return
 	intents_this_tick[session] = count + 1
 
-	if sim.phase != "active":
+	if kind == "buy":
+		if sim.phase != "prepare" and sim.phase != "active":
+			_fail_intent(session, intent_id, "invalidState", kind)
+			return
+	elif sim.phase != "active":
 		_fail_intent(session, intent_id, "invalidState", kind)
 		return
 
@@ -712,6 +852,38 @@ func _process_intent(session: String, data: Dictionary) -> void:
 				return
 			_ok_ack(session, intent_id)
 			print("[SERVER] INTENT session=", session, " id=", intent_id, " kind=speak ok=true tick=", tick)
+		"attack":
+			var weapon: String = str(data.get("weapon", ""))
+			var ares: Dictionary = {}
+			if weapon == "melee":
+				ares = sim.melee_attack(session)
+			elif weapon == "ranged":
+				ares = sim.ranged_attack(session)
+			elif weapon == "throwable":
+				ares = sim.throw_attack(session)
+			else:
+				_fail_intent(session, intent_id, "invalidState", kind)
+				return
+			if not bool(ares.get("ok", false)):
+				_fail_intent(session, intent_id, str(ares.get("reason", "invalidState")), kind)
+				return
+			_ok_ack(session, intent_id)
+			_broadcast({
+				"t": Protocol.MSG_COMBAT, "tick": tick, "by": session, "weapon": weapon,
+				"enemyId": str(ares.get("enemyId", "")), "killed": bool(ares.get("killed", false)),
+				"x": float(ares.get("x", 0.0)), "y": float(ares.get("y", 0.0)),
+			})
+			print("[SERVER] COMBAT session=", session, " weapon=", weapon,
+				" enemyId=", str(ares.get("enemyId", "")), " killed=", bool(ares.get("killed", false)), " tick=", tick)
+		"heal":
+			var hres: Dictionary = sim.heal(session)
+			if not bool(hres.get("ok", false)):
+				_fail_intent(session, intent_id, str(hres.get("reason", "invalidState")), kind)
+				return
+			_ok_ack(session, intent_id)
+			print("[SERVER] HEAL session=", session, " healthBand=", int(hres.get("healthBand", 0)), " tick=", tick)
+		"buy":
+			_handle_shop_buy(session, intent_id, str(data.get("itemId", "")))
 		"extract":
 			if tick < int(cooldown_until.get(session + ":extract", -1)):
 				_fail_intent(session, intent_id, "cooldown", kind)
@@ -756,7 +928,7 @@ func _settle_extraction(eres: Dictionary, carrying_before: Dictionary) -> void:
 		var sid: String = str(sid_v)
 		var carried: Array = carrying_before.get(sid, [])
 		var summary: Dictionary = _build_success_summary(sid, str(extraction_ids[sid]), carried, mission_complete)
-		_enqueue_settle(summary, sid)
+		_enqueue_settle(summary, sid, true)
 
 
 func _build_success_summary(sid: String, extraction_id: String, carried: Array, mission_complete: bool) -> Dictionary:
@@ -860,11 +1032,17 @@ func _guard_args(cmd: PackedStringArray) -> PackedStringArray:
 	return out
 
 
-func _enqueue_settle(summary: Dictionary, deliver_sid: String = "") -> void:
+func _enqueue_settle(summary: Dictionary, deliver_sid: String = "", credit_profile: bool = false) -> void:
 	# 主线程写请求文件 → 工作线程跑 settle.py（同一任务串行 unlock_grant）→ _poll_settle_jobs 在主循环收尾。
 	#   deliver_sid != ""：完成后给该会话下发 MSG_SETTLED；== ""：离线/宽限没收归档（不发包）。
 	#   多个任务用 _sidecar_mutex 串行化对同一 sqlite 的写入，日志顺序按 job_id 稳定。
-	var req_path: String = _write_sidecar_request({"op": "settle", "summary": summary})
+	#   S12（ADR-022）：credit_profile=true（成功撤离）时同一事务内按昵称入账货币/高价值撤离/里程碑装备（幂等）。
+	var req_obj: Dictionary = {"op": "settle", "summary": summary}
+	if credit_profile and deliver_sid != "":
+		var prof_credit: Dictionary = _profile_credit_for(summary, deliver_sid)
+		if not prof_credit.is_empty():
+			req_obj["profile"] = prof_credit
+	var req_path: String = _write_sidecar_request(req_obj)
 	var grants: Array = summary.get("unlocks", [])
 	var nick: String = ""
 	if grants.size() > 0 and deliver_sid != "":
@@ -980,8 +1158,34 @@ func _complete_settle_job(job: Dictionary) -> void:
 		var granted: Dictionary = granted_v if granted_v is Dictionary else {}
 		print("[SERVER] UNLOCK_GRANT nick=", nick, " unlocks=", unlocks,
 			" ok=", bool(granted.get("ok", false)), " persisted=", granted.get("unlocks", []))
+	# S12（ADR-022）：成功撤离入账结果（钱包余额/本次收益/里程碑新装备）写入下发摘要并更新会话档案
+	if sid != "" and bool(side.get("ok", false)):
+		var credit_v: Variant = side.get("credit", null)
+		if credit_v is Dictionary:
+			var credit: Dictionary = credit_v
+			stored["wallet"] = int(credit.get("currency", 0))
+			stored["currencyEarned"] = int(summary.get("total", 0))
+			var new_gear: Array = []
+			for ng in credit.get("newGear", []):
+				new_gear.append(str(ng))
+			stored["newGear"] = new_gear
+			if session_profile.has(sid):
+				var pr: Dictionary = session_profile[sid]
+				pr["currency"] = int(credit.get("currency", pr.get("currency", 0)))
+				pr["highValueExtractions"] = int(credit.get("highValueExtractions", pr.get("highValueExtractions", 0)))
+				var gl: Array = (pr.get("gear", []) as Array).duplicate()
+				for ng2 in new_gear:
+					if not gl.has(ng2):
+						gl.append(ng2)
+				pr["gear"] = gl
+				pr["extractions"] = int(pr.get("extractions", 0)) + 1
+				session_profile[sid] = pr
+			print("[SERVER] CREDIT session=", sid, " nick=", str(credit.get("nickname", "")),
+				" earned=", int(summary.get("total", 0)), " wallet=", int(credit.get("currency", 0)),
+				" hv=", int(credit.get("highValueExtractions", 0)), " newGear=", new_gear)
 	settled_sessions[sid] = true
 	_send_to_session(sid, {"t": Protocol.MSG_SETTLED, "tick": tick, "payload": stored})
+	_send_profile(sid)
 
 
 func _drain_pending_finish() -> void:
@@ -1027,6 +1231,7 @@ func _handle_raid_end() -> void:
 		if token != "" and str(token_to_session.get(token, "")) == gsid:
 			token_to_session.erase(token)
 		session_info.erase(gsid)
+		session_profile.erase(gsid)
 		print("[SERVER] REJOIN_FORFEIT session=", gsid, " tick=", tick)
 
 
@@ -1052,6 +1257,7 @@ func _expire_grace() -> void:
 		if token != "" and str(token_to_session.get(token, "")) == sid:
 			token_to_session.erase(token)
 		session_info.erase(sid)
+		session_profile.erase(sid)
 		print("[SERVER] REJOIN_EXPIRED session=", sid, " tick=", tick)
 		_broadcast({"t": Protocol.MSG_NOTICE, "tick": tick, "level": "warn", "text": "rejoin_expired", "sessionId": sid})
 

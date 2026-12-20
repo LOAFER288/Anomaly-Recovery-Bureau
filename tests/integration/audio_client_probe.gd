@@ -83,7 +83,7 @@ func _process(delta: float) -> bool:
 					quit(1)
 					return true
 				var cues: Array = audio.get("CUES")
-				_check("cues_13", cues != null and cues.size() == 13)
+				_check("cues_18", cues != null and cues.size() == 18)
 				_check("stream_ready", audio.get_stream("torch") != null)
 				_send_key(KEY_F)
 				step = 1

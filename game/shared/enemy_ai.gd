@@ -60,6 +60,11 @@ var pursued_key: String = ""
 var state_history: Array = []
 var heard_count: int = 0
 var attack_count: int = 0
+# S12（ADR-022）：听伥可被击杀——HP 归零后 dead=true（不再感知/攻击/移动，状态机冻结）
+var hp: int = BAL.ENEMY_HP
+var max_hp: int = BAL.ENEMY_HP
+var dead: bool = false
+var die_tick: int = -1
 
 
 func _init(p_id: String, px: float, py: float) -> void:
@@ -74,7 +79,23 @@ func _init(p_id: String, px: float, py: float) -> void:
 	goal_y = py
 
 
+func take_damage(dmg: int) -> bool:
+	# 返回是否本次击杀；已死/非正伤害忽略。
+	if dead or dmg <= 0:
+		return false
+	hp = maxi(0, hp - dmg)
+	if hp <= 0:
+		dead = true
+		state = "dead"
+		chase_target = ""
+		last_stimulus_key = ""
+		return true
+	return false
+
+
 func alert_band() -> int:
+	if dead:
+		return 0
 	match state:
 		STATE_CHASE:
 			return 2
@@ -86,6 +107,8 @@ func alert_band() -> int:
 
 func step(p_tick: int, dt: float, ctx: Dictionary) -> Dictionary:
 	var result: Dictionary = {"attack": "", "state_changed": false}
+	if dead:
+		return result
 	if not bool(ctx.get("awake", true)):
 		if state != STATE_IDLE:
 			state = STATE_IDLE
@@ -136,7 +159,11 @@ func step(p_tick: int, dt: float, ctx: Dictionary) -> Dictionary:
 			if _is_better(score_c, true, dist, key_c, best_score, best_player, best_dist, best_key):
 				best_score = score_c; best_player = true; best_dist = dist; best_key = key_c
 				best_pos = Vector2(px, py); best_sid = sid; best_kind = "contact"
-		if dist <= BAL.ENEMY_SIGHT_RANGE:
+		# S12：潜行（蹲伏）把视觉探测距离压到 0.6×（仍受光照/LOS 约束）
+		var sight_range: float = BAL.ENEMY_SIGHT_RANGE
+		if int(p.get("stance", BAL.STANCE_WALK)) == BAL.STANCE_CROUCH:
+			sight_range *= BAL.STANCE_CROUCH_SIGHT_MULT
+		if dist <= sight_range:
 			var stats: Dictionary = player_stats.get(sid, {})
 			var light_on: bool = bool(stats.get("light_on", bool(p.get("flashlightOn", false))))
 			var proom: String = MapGen.room_at(map, px, py)

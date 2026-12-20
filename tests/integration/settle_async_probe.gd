@@ -38,7 +38,7 @@ func _initialize() -> void:
 
 
 func _on_connected() -> void:
-	api.send_bytes(JSON.stringify({"t": "hello", "protocolVersion": 2, "nickname": nickname}).to_utf8_buffer(), 1, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
+	api.send_bytes(JSON.stringify({"t": "hello", "protocolVersion": 3, "nickname": nickname}).to_utf8_buffer(), 1, MultiplayerPeer.TRANSFER_MODE_RELIABLE, 0)
 
 
 func _on_packet(_from: int, bytes: PackedByteArray) -> void:

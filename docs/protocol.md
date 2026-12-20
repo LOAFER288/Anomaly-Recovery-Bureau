@@ -11,10 +11,10 @@
 
 ## 1. 传输与连接
 
-- 传输层：Godot 高层多人 API，**同一消息层、可切传输**（S3-3 / ADR-006 实测）。默认 `ENetMultiplayerPeer`（UDP，单端口，起点 8920）；`--transport=ws` 时改用 `WebSocketMultiplayerPeer`（`create_server(port)` / `create_client("ws://host:port")`），服务端/客户端/机器人/探针同一开关，端口号不变、payload 字节不变、`PROTOCOL_VERSION=2` 不变。ENet 与 WS 共用同一端口号但不能混连。浏览器端联机走 ws 通道（部署时对外建议 wss + 反代）；Web 导出经真实 Chrome 加载实测可连 ws（默认即 ws，https 页面自动 wss，默认主机=页面主机、端口 8920）；wss 线上反代部署未验证。
+- 传输层：Godot 高层多人 API，**同一消息层、可切传输**（S3-3 / ADR-006 实测）。默认 `ENetMultiplayerPeer`（UDP，单端口，起点 8920）；`--transport=ws` 时改用 `WebSocketMultiplayerPeer`（`create_server(port)` / `create_client("ws://host:port")`），服务端/客户端/机器人/探针同一开关，端口号不变、payload 字节不变、`PROTOCOL_VERSION=3` 不变。ENet 与 WS 共用同一端口号但不能混连。浏览器端联机走 ws 通道（部署时对外建议 wss + 反代）；Web 导出经真实 Chrome 加载实测可连 ws（默认即 ws，https 页面自动 wss，默认主机=页面主机、端口 8920）；wss 线上反代部署未验证。
 - 服务端 peer ID 恒为 **1**；客户端 peer ID 由 Godot 分配（随机正整数）。业务身份用服务端签发的 `sessionId`，peer→session 映射只在服务端维护；重连后 peer ID 变化而 `sessionId` 不变。
 - 客户端只发**输入**与**意图**，所有结果由服务端计算后下发。客户端永不发送位置绝对值、伤害、奖励、物品属性。
-- 版本：**协议版本 2**（Sprint2 灰盒增量，见 DECISIONS ADR-003：新增 `drop`/`speak` 意图、`NOISE_KINDS` 扩为 9 类（含 voice）、结算 `unlocks`、`roomStatic` 扩展几何字段、`mission.id/countdown` 语义、对外灯 kind 仅 3 类）。握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
+- 版本：**协议版本 3**（Sprint12 灰盒增量，ADR-022；在 v2/B 之上：`players` 增 `stance`（0 行走/1 潜行/2 奔跑）与 `armorBand`（0..2 粗档）、`enemies` 增 `dead`、`state` 增逐客户端 `self`（自身弹药/投掷/医疗/护甲/武器槽与冷却，白名单 `FIELD_SELF` 16 字段）、意图新增 `attack`/`heal`/`buy` 与 `weapon` 字段、新增事件 `combat`/`profile`；`noise` 种类仍 9 类（枪声用 `impact`、爆炸用 `burst`））。握手携带 `protocolVersion` + `clientBuild` + `engineVersion`；不匹配时服务端拒绝并返回当前版本，避免旧客户端污染房间。
 - 安全：ENet 无内建加密；认证令牌不进日志/URL，服务端对每条 C→S 消息用 `multiplayer.get_remote_sender_id()` 复核身份【设计意图：认证钩子时序待 4.8 核实】。
 
 ### 1.1 连接 / 房间 / 会话流程
@@ -69,7 +69,7 @@ RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`�
   "tick": 987,            # 估算对应的服务端 tick
   "moveX": 0.0, "moveY": 1.0,                  # [-1,1]，服务端 clamp
   "aimX": 0.707, "aimY": -0.707,               # 朝向向量（手电几何来源）
-  "flags": 0              # 位掩码：交互/奔跑/蹲伏等动作意图
+  "flags": 0              # 位掩码：bit0=手电（1） / bit1=潜行蹲伏（2，移速×0.55、脚步 0.10 静音） / bit2=奔跑（4，移速×1.5、脚步 0.55）；同时按潜行优先
 }
 ```
 
@@ -80,7 +80,7 @@ RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`�
 ```gdscript
 {
   "t": "roomStatic",
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "roomSeed": 123456,
   "units": "world_units",
   "origin": Vector2(0, 0),
@@ -109,8 +109,9 @@ RPC 节点路径约束：Godot RPC 要求收发两端节点有相同 `NodePath`�
 RoomState = {
   "t": "state", "tick": 987, "serverNow": 0,
   "phase": "prepare|active|extracting|settled",
-  "players": { /* sessionId -> { x, y, angle, healthBand, flashlightOn, carrying } */ },
-  "enemies": { /* id -> { x, y, alertBand } */ },
+  "players": { /* sessionId -> { x, y, angle, healthBand, flashlightOn, carrying, stance, armorBand } */ },
+  "enemies": { /* id -> { x, y, alertBand, dead }（dead=true 为被击杀的听伥，不再感知/攻击） */ },
+  "self": { /* 仅观察者本人：ammo/ammoMax, throws/throwsMax, meds/medsMax, armor/armorMax, melee/ranged/throwable/medkit, meleeCd/rangedCd/throwCd/healCd */ },
   "items":   { /* id -> { x, y, surface } */ },
   "lights":  { /* id -> { x, y, angle, coneDeg, range, on, intensity, kind } */ },
   "mission": { "id": "m_recover2:<targetCategory>", "progress": 0.0, "extractionOpen": false, "countdown": 0.0 }
@@ -135,7 +136,7 @@ SilhouetteStub = {
 - **承载机制已由 ADR-001 定案**：状态与 stub 不再走 `MultiplayerSynchronizer`，而是服务端在每 tick 末尾按 peer 组装 payload，用 `SceneMultiplayer.send_bytes(bytes, peer_id, mode, channel)` 定向下发。本文 §2 表中"State → MultiplayerSynchronizer"的旧描述作废，以本节为准。
 - `band=0`（全黑/墙后）：**服务端不发送任何字节**——payload 中不含该实体 id 或任何字段，客户端无从得知其存在。这是"不下发"，不是"下发后隐藏"。
 - `band=1`：只发 stub 七字段 `id, x, y, silhouetteId, facingBand, identityMark, band` + 信封 `t, tick`（共 9 键）；`x, y` 为粗位。**不含** `surface, cue, healthBand, flashlightOn, alertBand, carrying`，也不含异常类型/规则、AI 警觉、物品属性、精确血量。
-- `band=2`：stub + 完整可观察字段 `surface, cue, healthBand, flashlightOn, alertBand, carrying`；`x, y` 为精确坐标；仍不含异常真实规则。
+- `band=2`：stub + 完整可观察字段 `surface, cue, healthBand, flashlightOn, alertBand, carrying, stance, armorBand, dead`；`x, y` 为精确坐标；仍不含异常真实规则。`self` 只发观察者本人的装备/冷却状态（白名单 `FIELD_SELF`），不含他人弹药或钱包。
 - `band` 由服务端每 tick 末尾、广播之前用 `ArbVisibility.compute_band()` 计算，与同 tick 状态同包生效；客户端**不得自行推导**，shader 只做连续光照衰减与视觉边界。
 - **重连/首包**：新 peer 或重连 peer 先收 `roomStatic`，再收当前 band 的**全量** payload（不是增量）；客户端清空插值/输入缓冲后按新 tick 同步。
 - **正式编码**：PoC 用 JSON 仅作语义验证；正式实现改为紧凑二进制 + 差量，L1/L2 字段白名单与本文一致。
@@ -174,7 +175,13 @@ GameEvent =
   | {"t":"extracted","id":20,"tick":987,"by":"s_01","extractionId":"x_9f3"}
   | {"t":"settled","id":21,"payload":SettlementSummary}
   | {"t":"notice","id":22,"text":"","level":"info|warn|danger"}
+  # —— 协议 v3（S12）新增 ——
+  | {"t":"combat","tick":987,"by":"s_01","weapon":"melee|ranged|throwable","enemyId":"e_01","killed":false,"x":0.0,"y":0.0}
+  | {"t":"profile","nickname":"回收员","currency":0,"extractions":0,"highValueExtractions":0,"lifetimeValue":0,
+     "gear":["armor_padded","medkit_small","melee_pipe","ranged_nailgun","throwable_bottle"],"unlocks":[]}
 ```
+
+- `combat`（S12）：玩家攻击命中/爆炸/击杀的公开事件（广播；不含伤害数值的内部推导，客户端只据此播报/音效）；`profile`（S12）：按昵称的钱包与已拥有装备（只发本人；入房 `welcome` 的 `profile` 字段同构，购买成功后推送）。
 
 - `noise` 是**跨 StateView 通道**：L0 实体的事件也照发，但只带声学属性（方位档 `directionBand`、强度、类型、失真度 `distortion`），**不带实体身份/坐标**；回声罐回放与真实声走同一通道，欺骗才成立。
 - 音效字幕消费同一个 `noise` 事件，呈现同等级失真（"大致右侧、方向不确定"），不给精确坐标或实体身份——可访问性不等于信息优势。
@@ -192,6 +199,10 @@ Intent =
   | {"t":"intent","id":35,"kind":"gesture","gesture":"gesture_look","seq":92}
   | {"t":"intent","id":36,"kind":"drop","itemId":"e_0042","seq":93}    # 放到脚下（15 tick 冷却）
   | {"t":"intent","id":37,"kind":"speak","seq":94}                    # 预设喊话，产生 voice 0.5（灰盒）
+  # —— 协议 v3（S12）新增 ——
+  | {"t":"intent","id":38,"kind":"attack","weapon":"melee|ranged|throwable","seq":95}  # 近战/远程/投掷（服务端按装备与冷却校验）
+  | {"t":"intent","id":39,"kind":"heal","seq":96}                     # 使用医疗用品回 1 档血
+  | {"t":"intent","id":40,"kind":"buy","itemId":"melee_axe","seq":97} # 补给商店购买（扣货币、入档、推 profile）
 
 IntentAck =
   | {"t":"ack","id":31,"ok":true,"tick":987}

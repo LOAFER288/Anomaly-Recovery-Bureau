@@ -11,10 +11,10 @@ class_name ArbWorldState
 
 const Protocol = preload("res://game/shared/protocol.gd")
 
-const FIELD_WORLD = ["t", "tick", "serverNow", "phase", "players", "enemies", "items", "lights", "mission", "colliders", "roomSeed"]
+const FIELD_WORLD = ["t", "tick", "serverNow", "phase", "players", "enemies", "items", "lights", "mission", "self", "colliders", "roomSeed"]
 const INTERNAL_WORLD_FIELDS = ["colliders", "roomSeed"]
-const FIELD_PLAYER = ["id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying"]
-const FIELD_ENEMY = ["id", "x", "y", "alertBand"]
+const FIELD_PLAYER = ["id", "x", "y", "angle", "healthBand", "flashlightOn", "carrying", "stance", "armorBand"]
+const FIELD_ENEMY = ["id", "x", "y", "alertBand", "dead"]
 const FIELD_ITEM = ["id", "x", "y", "surface", "carriedBy"]
 const INTERNAL_ITEM_FIELDS = ["carriedBy"]
 # Sprint2：玩家速度乘数（负重/浮石等模拟层内部字段；不进公共 payload，serialize 按 FIELD_PLAYER 过滤）。
@@ -54,12 +54,14 @@ static func make_player(id: String, x: float, y: float) -> Dictionary:
 		"healthBand": 2,  # 粗档 0..2，协议不允许精确血量。
 		"flashlightOn": false,
 		"carrying": [],
+		"stance": 0,       # S12：0 行走 / 1 潜行（蹲伏）/ 2 奔跑（协议 v3 公共粗档）
+		"armorBand": 0,    # S12：护甲粗档 0 无 / 1 有 / 2 充足（不泄露精确护甲值）
 		"speedMult": 1.0,  # 内部字段（INTERNAL_PLAYER_FIELDS），不进网络 payload。
 	}
 
 
 static func make_enemy(id: String, x: float, y: float) -> Dictionary:
-	return {"id": id, "x": x, "y": y, "alertBand": 0}  # 粗档，协议不允许 alertValue。
+	return {"id": id, "x": x, "y": y, "alertBand": 0, "dead": false}  # 粗档，协议不允许 alertValue。
 
 
 static func make_item(id: String, x: float, y: float, surface: String = "") -> Dictionary:

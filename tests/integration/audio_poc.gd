@@ -1,6 +1,6 @@
 # audio_poc.gd
 # 职责（Sprint11 S11-3）：程序化音效层 headless 单测（run_audio_poc.sh A1，无服务端）。
-#   断言：13 cue 名称/格式（16-bit mono ≥16kHz）/时长/数据长度；PCM 解码 RMS>0.003 且峰值<0.98（非静音不削波）；
+#   断言：18 cue 名称/格式（16-bit mono ≥16kHz）/时长/数据长度；PCM 解码 RMS>0.003 且峰值<0.98（非静音不削波）；
 #   环境底噪循环 LOOP_FORWARD / loop_end>0 / 首尾接缝平滑；两次实例化逐字节确定性；
 #   播放池 stream 赋值、静音不播放且环境 stream_paused=true、解除恢复、toggle_mute 返回值、未知 cue 不崩。
 #   打印 [AUDIO_POC] SYNTH_MS <n> 与 [AUDIO_POC] SUMMARY pass=N fail=M；有 FAIL 退出码 1。
@@ -11,6 +11,7 @@ const GameAudio = preload("res://game/client/game_audio.gd")
 const EXPECT: Array[String] = [
 	"ui_start", "torch", "recover", "drop", "speak", "extract_open", "extract_warn",
 	"extract_close", "threat", "downed", "revive", "settle_ok", "settle_fail",
+	"swing", "shot", "boom", "heal", "buy",
 ]
 
 var pass_n: int = 0
@@ -56,7 +57,7 @@ func _process(_delta: float) -> bool:
 func _run_checks() -> void:
 	# ---- CUES 数量与名称 ----
 	var cues: Array = GameAudio.CUES
-	_check("cues_count_13", cues.size() == 13, "count=%d" % cues.size())
+	_check("cues_count_18", cues.size() == 18, "count=%d" % cues.size())
 	var names_ok: bool = cues.size() == EXPECT.size()
 	for i in EXPECT.size():
 		if i >= cues.size() or str(cues[i]) != EXPECT[i]:
@@ -161,7 +162,7 @@ func _run_checks() -> void:
 	audio.play("nope")
 	_check("unknown_cue_returns_null", audio.get_stream("nope") == null)
 	var names: Array = audio.cue_names()
-	_check("cue_names_size_13", names.size() == 13)
+	_check("cue_names_size_18", names.size() == 18)
 
 
 func _pcm_stats(st: AudioStreamWAV) -> Dictionary:

@@ -38,7 +38,14 @@ static func step(world_state: Dictionary, inputs_by_player: Dictionary, dt: floa
 		var origin := Vector2(float(player.get("x", 0.0)), float(player.get("y", 0.0)))
 		# Sprint2 向后兼容扩展：每玩家速度乘数（负重/浮石等），缺省 1.0 与 Sprint1 行为完全一致。
 		var speed_mult: float = float(player.get("speedMult", 1.0))
-		var desired: Vector2 = origin + move * PLAYER_SPEED * speed_mult * dt
+		# S12（ADR-022）：姿态移速（flags bit1 潜行 ×0.55 / bit2 奔跑 ×1.5；潜行优先）；预测/服务端共用同一 step。
+		var flags: int = int(input.get("flags", 0))
+		var stance_mult: float = 1.0
+		if (flags & BAL.INPUT_FLAG_CROUCH) != 0:
+			stance_mult = BAL.STANCE_CROUCH_SPEED_MULT
+		elif (flags & BAL.INPUT_FLAG_SPRINT) != 0:
+			stance_mult = BAL.STANCE_SPRINT_SPEED_MULT
+		var desired: Vector2 = origin + move * PLAYER_SPEED * speed_mult * stance_mult * dt
 		desired = resolve_collisions(desired, PLAYER_RADIUS, next.get("colliders", []))
 		player["x"] = desired.x
 		player["y"] = desired.y
