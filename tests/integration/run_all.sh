@@ -2,9 +2,9 @@
 # T6-S2-HARDEN 一键非窗口回归 + S3 增量（顺序执行 + 汇总 + 总耗时）。
 # 步骤（顺序）：schema → anomaly → prediction → pred_wall(S3) → net → intent_settle → silhouette → visibility
 #   → raid_sim → tide_secondary(S4-1) → unlock_persist(S3) → join_async(S7-1) → enemy_raid(S8) → menu_boot(S9-1)
-#   → launcher_smoke(S9-2) → settle_async(S4-2) → settle_timeout(S5-1) → sidecar_guard(S7-2) → settle_contention(S6-2)
+#   → launcher_smoke(S9-2) → play_bat_pick(S10 修订 ADR-019) → settle_async(S4-2) → settle_timeout(S5-1) → sidecar_guard(S7-2) → settle_contention(S6-2)
 #   → exit_guard(S5-2) → e2e → ws_transport(S3) → fullroom(S5-3) → reconnect。
-#   任一失败（每步最多重试 2 次，本机偶发 godot exe 启动 ENOENT）→ exit 1。共 24 步。
+#   任一失败（每步最多重试 2 次，本机偶发 godot exe 启动 ENOENT）→ exit 1。共 25 步。
 # 嵌套回归：prediction/intent_settle/silhouette/raid_sim 自带"再跑一遍别人"的嵌套回归，本脚本已单独跑过各步，
 #   故对这些步骤传 SKIP_REGRESSION=1 只跑本体，避免重复计时。
 # 不纳入（需桌面显示环境，窗口类）：tests/view_poc/run_view_poc.sh（diag）、run_graybox_client_smoke.sh
@@ -72,6 +72,7 @@ run_step join_async   bash "$PROJECT_ROOT/tests/integration/run_join_async_poc.s
 run_step enemy_raid   bash "$PROJECT_ROOT/tests/integration/run_enemy_raid_poc.sh"
 run_step menu_boot     bash "$PROJECT_ROOT/tests/integration/run_menu_boot_poc.sh"
 run_step launcher_smoke bash "$PROJECT_ROOT/tests/integration/run_launcher_smoke.sh"
+run_step play_bat_pick  bash "$PROJECT_ROOT/tests/integration/run_play_bat_pick.sh"
 run_step settle_async bash "$PROJECT_ROOT/tests/integration/run_settle_async_poc.sh"
 run_step settle_timeout bash "$PROJECT_ROOT/tests/integration/run_settle_timeout_poc.sh"
 run_step sidecar_guard bash "$PROJECT_ROOT/tests/integration/run_sidecar_guard_poc.sh"

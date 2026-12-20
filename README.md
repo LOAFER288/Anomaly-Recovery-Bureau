@@ -2,7 +2,7 @@
 
 2D 俯视角 · 多人合作（1–4 人）· PvE · 搜打撤 · 恐怖探索 · Godot 4.8 原生
 
-> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。**S10 起这条「真机」路径有自动实测**：真实窗口经主菜单打完一局（`--loop` 两轮 / 双窗口 / 导出 exe）、浏览器（Chrome）里真实鼠标点击主菜单「开始游戏」入局，全部 PASS。
+> **当前状态：可玩的灰盒单局（阶段④ 预制作）**。已有真实可运行的服务端 + 客户端 + 机器人：进图 → 搜索 → 回收异常 → 撤离 → 结算 闭环可跑通，全部有可复跑测试证据。**S9 起有可玩入口**：双击 `play.bat`（或 `bash play.sh`）自动开服并打开主菜单——填昵称即可开始，游戏内有开局简报与 `H` 帮助，连不上会回菜单并说明原因，结算后可一键再来一局。**S10 起这条「真机」路径有自动实测**：真实窗口经主菜单打完一局（`--loop` 两轮 / 双窗口 / 导出 exe）、浏览器（Chrome）里真实鼠标点击主菜单「开始游戏」入局，全部 PASS。**S10 修订**：修复了「双击 `play.bat` 只弹黑窗停在『请按任意键继续』」——启动器与 `play.sh` 改为实测候选、跳过旧 Python 2/商店占位符，并把同一个 Python 3 传给服务端结算旁路（见「快速开始」故障排查）。
 > 尚未验证：真实玩家试玩（Go/No-Go）、精细美术/音频、4 人长时稳定性、公开服务器部署。
 > 立项方案：[《项目立项与开发方案》](docs/PROJECT-CHARTER.md) ｜ 灰盒唯一执行口径：[docs/gdd/graybox-mvp-spec.md](docs/gdd/graybox-mvp-spec.md)
 
@@ -25,6 +25,8 @@ python tools/launcher/play_launcher.py --help
 > 也可以不用启动器，手动开服 + 开客户端（见下文「运行方法」）；`godot --path .` 默认进主菜单，带 `--host/--port/--nickname` 等参数时自动跳过菜单直连（自动化/导出冒烟沿用）。
 >
 > Web 版（`build/web/`，先按下方「导出」命令导出）：把 `build/web` 用任意静态服务托管（本机调试如 `python -m http.server 8080 -d build/web`，服务端加 `--transport=ws` 启动 `raid_room_server.gd`），浏览器打开即主菜单——地址默认填「页面主机:8920」（https 页面自动走 wss），点「开始游戏」。
+
+> **双击 `play.bat` 只弹出一个黑窗口、停住不动（或显示「请按任意键继续」点击没反应）？**（S10 修订，ADR-019 已修）原因是机器 PATH 里排在前面的 `python` 可能是旧 Python 2.x（如 AutoDockTools 自带 2.7）或微软商店占位符，旧版脚本会拿错解释器直接报错退出并 `pause`——`pause` 只认**键盘任意键**，鼠标点击无效。现在 `play.bat` / `play.sh` 会逐个实测候选、只选真正能跑 Python 3.8+ 的那个（首行会打印 `[play] python: …` 供核对）；若仍失败，窗口会写明原因，可设置环境变量 `ARB_PYTHON` 指向 `python.exe` 完整路径（如 `set ARB_PYTHON=E://PYMOL//python.exe`）再双击，或把窗口文字截图反馈。
 
 ## 现在能玩到什么（灰盒）
 
@@ -103,7 +105,7 @@ HUD（最小）：相位/任务（目标类别中文名）/倒计时、撤离引
 ## 测试与证据
 
 ```bash
-# 总回归（24 步，≈16 分钟；不含需显示环境的窗口类）
+# 总回归（25 步，≈16 分钟；不含需显示环境的窗口类）
 bash tests/integration/run_all.sh            # --skip-e2e 跳过 e2e+ws+fullroom 三个慢项
 # 10 人排期自动玩家彩排（≈16 分钟；非真人验收样本，见 playtest/README.md §8）
 bash tests/integration/run_tenplayer_rehearsal.sh --mode=standard --out=<空目录>
@@ -112,6 +114,8 @@ godot --headless --path . --export-release "Windows Desktop" build/windows/Anoma
 godot --headless --path . --export-release "Web" build/web/index.html
 # 一键启动器（无窗口路径：自动挑端口 + 起服 + 2 机器人短局）
 bash tests/integration/run_launcher_smoke.sh
+# 启动器解释器探测（Windows/Git Bash）：PATH 最前放假 python → play.bat/play.sh 应跳过并选中真 Python 3 跑通短局
+bash tests/integration/run_play_bat_pick.sh
 # 导出产物冒烟（先导出）：Windows exe 联机 + Web 构建 Chrome 真实点击主菜单入局（需 Chrome + playwright-core）
 bash tests/integration/run_export_runtime_smoke.sh
 # 启动器真窗口闭环（需桌面显示环境 + 已导出 exe）：单窗口经菜单+机器人+--loop 两轮 / 双窗口 3 人 / exe 客户端
@@ -125,9 +129,10 @@ bash tests/integration/run_graybox_client_smoke.sh          # 真实服务端 + 
 
 | 测试脚本 | 覆盖 | 规模 |
 |---|---|---|
-| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**launcher_smoke**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 24 步 857s 全绿（Sprint10） |
+| `tests/integration/run_all.sh` | schema→anomaly→prediction→pred_wall→net→intent_settle→silhouette→visibility→raid_sim→tide_secondary→unlock_persist→join_async→enemy_raid→**menu_boot**→**launcher_smoke**→**play_bat_pick**→settle_async→settle_timeout→sidecar_guard→settle_contention→exit_guard→e2e→ws_transport→fullroom→reconnect | 25 步 935s 全绿（Sprint10 修订） |
 | `run_menu_boot_poc.sh`（S9-1 / S10-5） | 真实 `main_client.tscn` + `game_client.tscn`（headless）+ 真服务端：菜单就绪、非法地址被拒、点开始切场景（from_menu）、入局收 state、设置落盘、H 开关帮助（HUD model 同步）、帮助开着 Esc 只关帮助；连接失败回菜单探针（CONNECT_TIMEOUT→RETURN_MENU→错误提示/预填/旧客户端释放）；**P3** 主场景 + `--menu-auto-start=1`（保留菜单、LAYOUT、走真实开始回调、from_menu=true 入局退出 0） | 41 断言 |
 | `run_launcher_smoke.sh`（S9-2） | `play_launcher.py` 无窗口路径（`--players 0 --bots 2`）：自动挑端口、起服 READY、2 机器人 A/B、短窗关窗失败结算、SERVER_DONE（settled_hold/failed）、BYE joined=2、机器人 DONE code=0 settled=true；空客户端配置立即失败 | 12 断言 |
+| `run_play_bat_pick.sh`（S10 修订，ADR-019；Windows/Git Bash，其它平台 SKIP） | `play.bat` / `play.sh` 解释器探测：PATH 最前放伪 python（模拟旧 2.7/坏解释器）→ 被跳过不执行、选中真 Python 3；短局机器人跑通且服务端结算旁路 `settle.py` 用 Python 3 成功落账（`SETTLE rows=1`、无 `SETTLE_ERROR`/`SyntaxError`/编码错误） | 16 断言（P1 11 / P2 5） |
 | `run_launcher_live.sh`（S10-3，桌面会话） | 启动器**真窗口**闭环：L1 单窗口经菜单（`--menu-auto-start`）+ 1 机器人 + `--loop` 两轮（新种子、2×SETTLED/QUIT 0/BYE exit=0、settings 落盘）；L2 双窗口（玩家1/玩家2）+ 1 机器人=3 人、独立设置文件；L3 导出 exe 经菜单进入结算 | 45 断言（L1 26 / L2 11 / L3 8） |
 | `run_raid_sim_poc.sh` | 共享模拟：地图/异常/AI（含听伥静态灯不钉死/不抖振）/任务/结算数值 | 129 断言 |
 | `run_graybox_e2e.sh` | 1 服务端 + 2 bot 真实协议全流程（band 0→1→2、登载协议、结算、ledger 幂等、无泄漏） | 99 断言 |
@@ -183,7 +188,7 @@ docs/           # 立项、GDD、架构、协议、美术、路线、决策、�
 - 导出模板已安装；Windows exe 与 Web 构建均已用当前代码重导出实测可加载并联机（`run_export_runtime_smoke.sh` 18/18，Chrome headless + 软件 WebGL；Web 走「主菜单 → 真实点击开始 → ws 入局」）；**未验证**：Firefox/Safari、移动端浏览器、HTTPS 页面的 `wss://` 线上反代部署（代码已按页面协议自动选 ws/wss 并默认连页面同主机 8920 端口）。
 - HUD 已内嵌 `NotoSansSC-Regular.otf`（8.3MB，OFL）：SystemFont 在 Web 拿不到系统中文字体，曾导致整片方框（已修）。
 - 光照 GPU 分项耗时未测（仅 CPU wall-clock 参考）；4 光源极限/4 人满员长时稳定性未测。
-- **S9/S10 可玩入口的验证边界**：S10 已用真机自动实测——真窗口经主菜单入局并结算（`run_launcher_live.sh` 45/45：单窗口+1 机器人+`--loop` 两轮新种子、双窗口 3 人、导出 exe 经菜单；`--menu-auto-start=1` 走真实「开始游戏」回调而非人手鼠标）、浏览器（Chrome headless + 软件 WebGL）真实鼠标点击主菜单入局（`run_export_runtime_smoke.sh` 18/18，主菜单/对局双截图）；主菜单 headless 驱动与失败回菜单共 41 断言（含主场景 P3）。**仍未验证**：真人手点一遍 `play.bat`（cmd 窗口体验、鼠标/键盘/输入法、结算页 Enter、`--loop` 问询）、桌面窗口的真实键鼠注入、`--bots` 是脚本化 A/B 机器人（非真人队友）、多显示器/DPI 缩放；菜单/简报/帮助截图仅目检，无像素级断言。
+- **S9/S10 可玩入口的验证边界**：S10 已用真机自动实测——真窗口经主菜单入局并结算（`run_launcher_live.sh` 45/45：单窗口+1 机器人+`--loop` 两轮新种子、双窗口 3 人、导出 exe 经菜单；`--menu-auto-start=1` 走真实「开始游戏」回调而非人手鼠标）、浏览器（Chrome headless + 软件 WebGL）真实鼠标点击主菜单入局（`run_export_runtime_smoke.sh` 18/18，主菜单/对局双截图）；主菜单 headless 驱动与失败回菜单共 41 断言（含主场景 P3）。**S10 修订（ADR-019）**：已按资源管理器真实 PATH（`E://CADD//autodock4.2.6//python.exe` 2.7.11 排最前）实测修复——`play.bat` 选中 `E://PYMOL//python.exe` 3.10.20 → READY → `SETTLE rows=1.0` → `BYE exit=0`，窗口路径到 `[MENU] READY/LAYOUT`（`run_play_bat_pick.sh` 16/16、`run_launcher_smoke.sh` 12/12、`run_launcher_live.sh` 45/45）；**仍未验证**：无任何 Python 3 的机器的 `:no_python` 提示、`py -3` 成功分支、macOS/Linux 真机 `play.sh`。**仍未验证**：真人手点一遍 `play.bat`（cmd 窗口体验、鼠标/键盘/输入法、结算页 Enter、`--loop` 问询）、桌面窗口的真实键鼠注入、`--bots` 是脚本化 A/B 机器人（非真人队友）、多显示器/DPI 缩放；菜单/简报/帮助截图仅目检，无像素级断言。
 - Web 构建（已用当前代码重导出）：打开即主菜单（预填页面主机:8920、网页版说明），Chrome 里真实点击「开始游戏」→ ws 入局已验证；**未验证**：Firefox/Safari、移动端触屏、HTTPS/wss 线上反代部署、Web 输入框的 IME/剪贴板（昵称默认「回收员」，设置写 IndexedDB）。
 - Web 通道（D2'）传输层 `--transport=ws`（含 bot 完整结算局）与浏览器真实加载均已实测；Web 构建默认即 ws，页面为 https 时自动 wss。线上 HTTPS/wss 部署层未验证。
 - 产品负责人已授权（2026-12-19）：除真人试玩外，后续普通技术/设计决策由主理人按最优判断推进，不再逐项请示。

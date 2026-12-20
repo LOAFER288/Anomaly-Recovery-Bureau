@@ -16,6 +16,8 @@
   python tools/launcher/play_launcher.py --bots 2 --players 0 --window-open 3 --window-close 12 --wall-timeout 120
                                                           # 无窗口自动冒烟（CI/回归用）
 环境变量：GODOT_BIN 可覆盖 Godot 可执行文件路径。
+解释器：需要 Python 3.8+；Windows 请经 play.bat / Git Bash 经 play.sh 启动（它们会实测候选并跳过
+PATH 里可能排在前面的旧 Python 2.x 与微软商店占位符）。环境变量 ARB_PYTHON 可指定 python.exe 全路径。
 退出码：0 正常收尾；1 启动失败；2 超时强停。
 """
 from __future__ import annotations
@@ -72,6 +74,22 @@ def window_godot_for(console_bin: str, explicit: str) -> str:
         if sibling.is_file():
             return str(sibling)
     return console_bin
+
+
+def child_env() -> dict[str, str]:
+    """给子进程（服务端/机器人/客户端）的环境：PATH 前置当前解释器目录 + 强制 UTF-8 IO。
+
+    服务端用 OS.execute("python", settle.py …) 跑结算/读档旁路：若 PATH 里排在前面的 `python` 是旧
+    Python 2.x（如本机 AutoDockTools 的 2.7.11）或商店占位符，旁路会直接 SyntaxError/失败——用启动器
+    自己的解释器目录兜住。settle.py 输出 ensure_ascii=False 的 JSON，Windows 管道默认按局部编码
+    （中文机 cp936）写、Godot 按 UTF-8 读 → 统一强制 UTF-8。
+    """
+    env = os.environ.copy()
+    exe_dir = str(Path(sys.executable).resolve().parent)
+    env["PATH"] = exe_dir + os.pathsep + env.get("PATH", "")
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["PYTHONUTF8"] = "1"
+    return env
 
 
 def pick_port(preferred: int) -> int:
@@ -154,9 +172,10 @@ def run_round(args, round_no: int, rnd: random.Random) -> tuple[int, bool]:
     if args.window_close >= 0:
         server_cmd.append(f"--window-close={args.window_close:g}")
 
+    cenv = child_env()
     srv_fh = open(server_log, "w", encoding="utf-8", errors="replace")
     try:
-        server = subprocess.Popen(server_cmd, cwd=str(ROOT), stdout=srv_fh, stderr=subprocess.STDOUT)
+        server = subprocess.Popen(server_cmd, cwd=str(ROOT), stdout=srv_fh, stderr=subprocess.STDOUT, env=cenv)
     except OSError as exc:
         log(f"FATAL 无法启动服务端: {exc}")
         return 1, False
@@ -190,7 +209,7 @@ def run_round(args, round_no: int, rnd: random.Random) -> tuple[int, bool]:
             else:
                 cmd = [win_godot, "--path", str(ROOT), "--"] + extra + args.pass_arg
             cfh = open(clog, "w", encoding="utf-8", errors="replace")
-            p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=cfh, stderr=subprocess.STDOUT)
+            p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=cfh, stderr=subprocess.STDOUT, env=cenv)
             cfh.close()
             procs.append(("client", i, p, clog))
             log(f"CLIENT i={i} pid={p.pid} nick={nick} log={clog}")
@@ -201,7 +220,7 @@ def run_round(args, round_no: int, rnd: random.Random) -> tuple[int, bool]:
             cmd = [godot, "--headless", "--path", str(ROOT), "-s", "res://game/client/game_bot.gd", "--",
                    f"--port={port}", f"--nickname=机器人{i}", f"--role={role}"]
             bfh = open(blog, "w", encoding="utf-8", errors="replace")
-            p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=bfh, stderr=subprocess.STDOUT)
+            p = subprocess.Popen(cmd, cwd=str(ROOT), stdout=bfh, stderr=subprocess.STDOUT, env=cenv)
             bfh.close()
             procs.append(("bot", i, p, blog))
             log(f"BOT i={i} pid={p.pid} role={role} nick=机器人{i} log={blog}")
@@ -281,12 +300,16 @@ def main() -> int:
     ap.add_argument("--run-dir", default=str(ROOT / "build" / "play"), help="日志/设置/sqlite 输出目录（默认 build/play）")
     ap.add_argument("--wall-timeout", type=float, default=0.0, help="整局墙钟上限秒（0=不限；超时强制收尾并退出 2）")
     ap.add_argument("--loop", action="store_true", help="每局结算后询问是否再来一局（新随机种子）")
+    if sys.version_info < (3, 8):
+        log(f"FATAL 需要 Python 3.8+（当前 {sys.version.split()[0]}：{sys.executable}）；Windows 请双击 play.bat（会自动挑可用的 Python 3）。")
+        return 1
     args = ap.parse_args()
     if args.players < 0 or args.players > 4:
         log("FATAL --players 取 0–4")
         return 1
     rnd = random.Random()
     round_no = 1
+    log(f"PY interpreter={sys.executable} version={sys.version.split()[0]}")
     while True:
         code, completed = run_round(args, round_no, rnd)
         if code != 0 or not args.loop:

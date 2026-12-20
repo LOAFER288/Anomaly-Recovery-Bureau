@@ -357,3 +357,19 @@
   - `--menu-auto-start=1` 是 QA 参数，不是游戏功能；正式玩家路径不经过它。
   - Web：仍未验证 Firefox/Safari、移动端触屏点按、HTTPS/wss 线上反代、Web 输入框的 IME/剪贴板；Web 昵称默认「回收员」、设置写 IndexedDB。
   - 玩法层未改动：4 人满员+听伥、真人躲敌手感与听伥难度调平、同时断线风暴、潮期听感调平、CI runner 实跑、guard 低配机标定仍在待办。
+
+### ADR-019：双击 `play.bat` 只弹黑窗停在「请按任意键继续」——启动器解释器探测 + 服务端旁路 Python 兜底
+
+- **状态**：✅ 已采纳（2026-12-20，Sprint10 修订；无协议/线格式/玩法数值变更）
+- **问题**：用户双击 `play.bat` 只弹出黑色命令行窗口、停在「请按任意键继续」，鼠标点「继续」无反应，游戏主菜单从未出现（`build/play` 也未生成）。
+- **根因**（本机复现，两层）：
+  1. **直接用错了 Python**：资源管理器会话的 PATH 里 `where python` 首命中 `E://CADD//autodock4.2.6//python.exe`（AutoDockTools 自带 **Python 2.7.11**，排在 `E://PYMOL`（3.10.20）、WindowsApps 商店占位符、`E://ananconda` 之前）；旧 `play.bat` 只 `where python` 判「有没有」→ 用 Python 2.7 跑 `play_launcher.py` → `SyntaxError: Non-ASCII character … line 2` 退出 1 → `if errorlevel 1 pause` 停在「请按任意键继续」（`pause` 只认键盘任意键，鼠标点击无效）→ 看起来就是「点继续没反应」。
+  2. **服务端旁路的次生雷**：即便启动器用对的 Python 3 跑起来，服务端 `OS.execute("python", settle.py …)` 与守卫子进程仍按 PATH 找 `python` → 同样命中 2.7；且 `settle.py` 输出 `ensure_ascii=False` 的 JSON，Windows 管道默认按局部编码（中文机 cp936）写、Godot 按 UTF-8 读 → 真实双击环境下结算/读档旁路会挂或乱码（此前测试都在注入了 `PYTHONUTF8=1`/`PYTHONIOENCODING=utf-8` 的 shell 里跑，被掩盖）。
+- **决策**：
+  - **`play.bat`（ASCII-only）与 `play.sh` 改为「实测」候选解释器**：顺序 `ARB_PYTHON`（显式覆盖）→ `where python` / `where python3` 的每一项 → 常见安装目录（`%LOCALAPPDATA%\Programs\Python\Python3*`、`C://Python3*`、anaconda3/miniconda3）→ `py -3`；每个候选执行一次 `-c "import sys; raise SystemExit(0 if sys.version_info>=(3,8) else 3)"`（Python 2.7 也能解析该条件表达式并返回 3），只接受退出码 0 的；跳过 `\WindowsApps\` 的商店占位符（运行只会弹商店）；用 `call "%CAND%"` 调用候选（`.bat/.cmd` 候选不加 `call` 会转移控制并把 `>nul` 泄漏吞掉脚本后续全部输出）；失败时打印原因并提示「按键盘任意键关闭（鼠标点击无效）」。`play.bat` 保持纯 ASCII（cmd 按 OEM 代码页解析 .bat，UTF-8 中文注释会吞行——本轮踩过）。
+  - **`play_launcher.py`**：入口加版本守卫（`<3.8` 明确报错）；子进程统一 `child_env()`——PATH 前置当前解释器目录（服务端 `OS.execute("python", …)`、`sidecar_guard.py` 与 `settle.py` 都落到同一个 Python 3），并强制 `PYTHONIOENCODING=utf-8`、`PYTHONUTF8=1`；启动打印 `[LAUNCH] PY interpreter=… version=…`。
+- **证据**：
+  - 复现：资源管理器真实 PATH（从 `explorer.exe` 环境块读取确认）→ `where python` 顺序 `E://CADD//autodock4.2.6//python.exe`（`Python 2.7.11`）→ `E://PYMOL//python.exe` → `WindowsApps\python.exe`（占位符）→ `E://ananconda//python.exe`；旧脚本用 2.7 跑 `play_launcher.py` → `SyntaxError … line 2`、exit 1、无 `build/play`。
+  - 修复后同一 PATH：`[play] python: "E://PYMOL//python.exe"`（3.10.20）→ 起服 READY → 短局 `[SERVER] SETTLE … rows=1.0`（旁路成功、无 `SETTLE_ERROR`/`SyntaxError`/`invalid json`）→ `BYE joined=1 exit=0`；默认窗口路径 `--players 1` 实测到 `[MENU] READY`/`[MENU] LAYOUT view=960x540 start=192,345,200,43`（并记录到一次真实点击 `MENU START → from_menu=true → WELCOME → STATE_FIRST`）。
+  - 新回归 `run_play_bat_pick.sh` **16/16 PASS**（P1 `play.bat`：PATH 最前放伪 2.7 `python.bat` → 被跳过、选中真 Python 3、短局跑通且服务端 SETTLE 成功；P2 `play.sh` 同理）；`run_launcher_smoke.sh` **12/12 PASS**；`run_launcher_live.sh` **45/45 PASS**；`run_all.sh` **25 步 935s 全绿**（play_bat_pick 64s）。
+- **未验证 / 风险**：仅在本机验证（命中 `E://PYMOL` 的 3.10.20）；「机器上没有任何 Python 3」时走 `:no_python` 提示未实机跑过；`py -3` 成功分支未验（本机 `py -3` 指向不存在的 `C://Python314`，只验证了失败跳过）；macOS/Linux 真机未跑（`play.sh` 只在 Git Bash 验过）；未做免 Python 的独立启动器 exe。

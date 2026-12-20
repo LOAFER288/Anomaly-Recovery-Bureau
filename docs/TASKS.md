@@ -216,3 +216,14 @@
 | S10-3 | 启动器真窗口闭环（新脚本 `run_launcher_live.sh`，桌面会话手动/发布前跑）：L1 单窗口经菜单 + 1 机器人 + `--loop` 两轮（`printf '\n'` 喂 Enter，新种子，两轮 SETTLED/QUIT 0）；L2 两窗口 + 1 机器人 = 3 人、独立设置文件；L3 导出 exe 经菜单进入结算 | ✅ | `run_launcher_live.sh` **45/45 PASS**（L1 26 / L2 11 / L3 8；seed 18453→86901；三轮均 `BYE … exit=0`、`PHASE_SETTLED outcome=failed`） |
 | S10-4 | 回归/文档同步 | ✅ | `run_all.sh` **24 步 857s 全绿**（menu_boot 17s）；ADR-018、README、ROADMAP、engine-ref §20、本表、MEMORY、工作日志同步 |
 | S10-5 | 遗留（S11 候选） | ⏳ | **10 名外部真人 Go/No-Go 仍待组织**（材料见 `playtest/`）；真人手点一遍 `play.bat`（鼠标/键盘/输入法）；桌面窗口真实键鼠注入；`play.bat` 在无 `python` 但有 `py` 启动器机器上的兼容；4 人满员+听伥压测与真人躲敌/听伥难度调平；同时断线风暴；`wss` 线上反代部署；Firefox/Safari/移动端 Web；潮期听感调平；CI runner 实跑；guard 低配机标定；`run_launcher_live.sh` 纳入发布前清单 |
+
+## Sprint10 修订：双击 `play.bat` 无反应修复——解释器实测选型 + 服务端旁路 Python 兜底（2026-12-20，ADR-019）
+
+> 用户实测反馈：双击 `play.bat` 只弹黑窗停在「请按任意键继续」，点「继续」无反应。根因是 PATH 首命中的 `python` 是旧 Python 2.7（AutoDockTools）且启动器只 `where python`；服务端旁路 `OS.execute("python", …)` 亦有同样隐患 + Windows 管道编码问题。**无协议/线格式/玩法数值变更**（`PROTOCOL_VERSION=2`）。
+
+| # | 任务 | 状态 | 证据 |
+|---|---|---|---|
+| S10H-1 | `play.bat`（ASCII-only）/`play.sh` 逐个实测候选解释器（跳过 WindowsApps 占位符与 <3.8；`call` 防 `.bat` 候选吞输出）；`play_launcher.py` 版本守卫 + `child_env()`（PATH 前置自身解释器目录 + UTF-8 IO）+ `[LAUNCH] PY …` | ✅ | 资源管理器真实 PATH 下复现旧行为（Python 2.7.11 → `SyntaxError` exit 1）；修复后同 PATH 选中 `E://PYMOL//python.exe`(3.10.20) → READY → `SETTLE rows=1.0` → `BYE joined=1 exit=0`；窗口路径实测 `[MENU] READY/LAYOUT` |
+| S10H-2 | 新回归 `run_play_bat_pick.sh`（Windows/Git Bash；P1 伪 2.7 占位排最前 → `play.bat` 跳过并跑通短局+旁路成功；P2 `play.sh` 同理）并加入 `run_all.sh`（24→25 步） | ✅ | `run_play_bat_pick.sh` **16/16 PASS**；`run_launcher_smoke.sh` 12/12；`run_launcher_live.sh` 45/45；`run_all.sh` **25 步 935s 全绿** |
+| S10H-3 | 文档同步 | ✅ | ADR-019、本表、ROADMAP、README（快速开始故障排查 + 测试表/限制）、engine-ref §20（K53–K55）、MEMORY、工作日志 |
+| S10H-4 | 遗留 | ⏳ | 10 名外部真人 Go/No-Go 仍待组织；无 Python 3 机器上的 `:no_python` 提示实机未验；`py -3` 成功分支未验；macOS/Linux 真机 `play.sh` 未验 |

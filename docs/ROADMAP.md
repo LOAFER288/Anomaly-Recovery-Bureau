@@ -131,3 +131,10 @@
   - S10-3 新增 `run_launcher_live.sh`（真窗口桌面会话）：L1 单窗口经菜单 + 1 机器人 + `--loop` 两轮（新种子）、L2 双窗口 + 1 机器人 = 3 人、L3 导出 exe 经菜单 → 全绿 **45/45 PASS**。
   - S10-4 `run_all.sh` **24 步 857s 全绿**；ADR-018、README、TASKS、engine-ref §20 同步。
 - **下一关卡仍不变**：阶段④ **10 名外部真人试玩 Go/No-Go**（材料就绪、待组织）；S11 候选：真人手点 `play.bat` 全流程与输入法/键鼠手感、桌面窗口真实键鼠注入、4 人满员+听伥压测与听伥难度调平、同时断线风暴、`wss` 线上部署、Firefox/Safari/移动端、潮期听感调平、CI runner 实跑、guard 低配机标定。
+
+## 2026-12-20 修订（Sprint10H：双击 `play.bat` 无反应修复，ADR-019）
+
+- 用户实测：双击 `play.bat` 弹黑窗停在「请按任意键继续」、点「继续」无反应——根因是资源管理器 PATH 首命中的 `python` 为旧 Python 2.7（AutoDockTools）而旧脚本只 `where python`；服务端 `OS.execute("python", settle.py)` 同样会命中 2.7、且 Windows 管道编码非 UTF-8。
+- 修复：`play.bat`/`play.sh` 逐个**实测**候选解释器（≥3.8、跳过 WindowsApps 占位符、`call` 防 `.bat` 候选吞输出）；启动器 `child_env()` 把自身解释器目录前置到子进程 PATH 并强制 UTF-8 IO；入口版本守卫；失败提示「按键盘任意键关闭（鼠标点击无效）」。
+- 证据：真实资源管理器 PATH 复现→修复后同 PATH 跑通（`E://PYMOL//python.exe` 3.10.20 → READY → `SETTLE rows=1.0` → `BYE exit=0`；窗口路径 `MENU READY/LAYOUT`）；新 `run_play_bat_pick.sh` 16/16；`run_launcher_smoke.sh` 12/12；`run_launcher_live.sh` 45/45；`run_all.sh` 25 步 935s 全绿。
+- 下一关卡不变：阶段④ 10 名外部真人 Go/No-Go（材料就绪、待组织）；S11 候选：4 人满员+听伥压测、真人躲敌/听伥难度调平、同时断线风暴、`wss` 线上部署、Firefox/Safari/移动端、CI runner 实跑、guard 低配机标定、潮期听感调平。
